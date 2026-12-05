@@ -1,5 +1,5 @@
 /* =====================================================================================
-   000-create-adstyleweb.sql  :  create the WEBSITE database and its application login
+   create-adstyleweb.sql  :  create the WEBSITE database and its application login
    -------------------------------------------------------------------------------------
    Creates:
      - database  [ADStyleWeb]        (website/admin product data; NOT the billing database)
@@ -18,7 +18,7 @@
         Paste it in place of <<PASTE_NEW_APP_PASSWORD>> below and set @Commit = 1. Run (F5).
      4. Put the same password in server/.env as WEB_SQL_PASSWORD (never anywhere else).
      5. Close this file WITHOUT SAVING (so the password never lands in the project or in Git).
-   Undo: 000-undo-create-adstyleweb.sql
+   Undo: undo-create-adstyleweb.sql
    ===================================================================================== */
 SET NOCOUNT ON;
 USE master;

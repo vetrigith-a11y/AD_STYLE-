@@ -1,7 +1,7 @@
 /* =====================================================================================
-   000-undo-create-adstyleweb.sql  :  remove the WEBSITE database and its login
+   undo-create-adstyleweb.sql  :  remove the WEBSITE database and its login
    -------------------------------------------------------------------------------------
-   Removes ONLY what 000-create-adstyleweb.sql created:
+   Removes ONLY what create-adstyleweb.sql created:
      - database [ADStyleWeb]
      - login    [adstyle_web_app]
    Never touches the Sigma billing database [AD_STYLES2026].
