@@ -1,0 +1,23 @@
+{
+  "name": "ad-style-admin",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "concurrently -k -n api,admin -c yellow,magenta \"npm run dev --workspace server\" \"npm run dev --workspace client\"",
+    "build": "npm run build --workspace client",
+    "start": "npm run start --workspace server",
+    "create-admin": "npm run create-admin --workspace server --",
+    "seed:categories": "npm run seed:categories --workspace server",
+    "sql:inspect": "npm run sql:inspect --workspace server",
+    "sql:verify": "npm run sql:verify --workspace server",
+    "sigma:validate-ids": "npm run sigma:validate-ids --workspace server",
+    "migrate:website-fields": "npm run migrate:website-fields --workspace server --",
+    "import:website-products": "npm run import:website-products --workspace server --",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

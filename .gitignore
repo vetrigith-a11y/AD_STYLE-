@@ -1,0 +1,9 @@
+node_modules/
+client/dist/
+server/.env
+client/.env
+.env
+server/uploads/
+# Sigma database inspection reports (contain business data)
+server/sql-inspection/
+npm-debug.log*

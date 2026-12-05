@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bodoni Moda", Georgia, serif;
+
+  --color-ink: #f4f1ec;
+  --color-ink-2: #bdb6ad;
+  --color-ink-3: #8a837b;
+  --color-accent: #ff7a1a;
+  --color-accent-2: #ffb15c;
+  --color-gold: #e8c07a;
+  --color-charcoal: #0c0b0a;
+
+  --color-ok: #3ccf8e;
+  --color-warn: #f5b942;
+  --color-bad: #ff5d5d;
+  --color-info: #6aa8ff;
+
+  --shadow-glass: 0 24px 60px -24px rgb(0 0 0 / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --shadow-glow: 0 10px 30px -10px rgb(255 122 26 / 0.55);
+}
+
+:root {
+  color-scheme: dark;
+  /* Chart palette, validated for the dark glass surface (see README > Charts). */
+  --series-1: #e0661a;
+  --series-2: #3987e5;
+  --glass: rgb(22 20 18 / 0.52);
+  --glass-strong: rgb(20 18 16 / 0.78);
+  --glass-border: rgb(255 255 255 / 0.09);
+}
+
+/* Only <html> paints the base colour: a body background would cover the fixed backdrop (z-index -10). */
+html {
+  background: #0c0b0a;
+}
+
+html,
+body {
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+::selection {
+  background: rgb(255 122 26 / 0.35);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+}
+
+@layer components {
+  .glass {
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(22px) saturate(140%);
+    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    box-shadow: var(--shadow-glass);
+  }
+  .glass-strong {
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(28px) saturate(150%);
+    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    box-shadow: var(--shadow-glass);
+  }
+  /* Faint top-left reflection on glass panels. */
+  .sheen {
+    position: relative;
+    isolation: isolate;
+  }
+  .sheen::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(135deg, rgb(255 255 255 / 0.07), transparent 38%);
+    pointer-events: none;
+    z-index: -1;
+  }
+  .text-gradient {
+    background: linear-gradient(100deg, #ffd29a 0%, #ff9a3d 45%, #ff6a1a 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .field {
+    width: 100%;
+    border-radius: 0.8rem;
+    border: 1px solid rgb(255 255 255 / 0.1);
+    background: rgb(0 0 0 / 0.28);
+    padding: 0.6rem 0.85rem;
+    font-size: 0.875rem;
+    color: var(--color-ink);
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+  }
+  .field::placeholder {
+    color: var(--color-ink-3);
+  }
+  .field:focus {
+    border-color: rgb(255 122 26 / 0.6);
+    box-shadow: 0 0 0 3px rgb(255 122 26 / 0.15);
+    background: rgb(0 0 0 / 0.38);
+  }
+  .field[aria-invalid="true"] {
+    border-color: rgb(255 93 93 / 0.7);
+  }
+  select.field {
+    appearance: none;
+    padding-right: 2.2rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23bdb6ad' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.8rem center;
+  }
+  select.field option {
+    background: #1a1816;
+    color: var(--color-ink);
+  }
+  input[type="date"].field::-webkit-calendar-picker-indicator {
+    filter: invert(0.8);
+  }
+  .skeleton {
+    background: linear-gradient(90deg, rgb(255 255 255 / 0.04) 0%, rgb(255 255 255 / 0.1) 50%, rgb(255 255 255 / 0.04) 100%);
+    background-size: 200% 100%;
+    animation: shimmer 1.4s ease-in-out infinite;
+    border-radius: 0.6rem;
+  }
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Recharts: no focus rectangle on click. */
+.recharts-wrapper *:focus {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

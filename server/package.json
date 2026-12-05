@@ -1,0 +1,30 @@
+{
+  "name": "@ad-style-admin/server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "create-admin": "node src/scripts/createAdmin.js",
+    "seed:categories": "node src/scripts/seedCategories.js",
+    "sql:inspect": "node src/scripts/sqlInspect.js",
+    "sql:verify": "node --no-deprecation src/scripts/sqlVerifyLogin.js",
+    "sigma:validate-ids": "node --no-deprecation src/scripts/sigmaValidateIds.js",
+    "migrate:website-fields": "node --no-deprecation src/scripts/migrateWebsiteFields.js",
+    "import:website-products": "node --no-deprecation src/scripts/importWebsiteProducts.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.5.0",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.15.0",
+    "mssql": "^11.0.1",
+    "multer": "^2.0.1",
+    "zod": "^3.25.0"
+  }
+}

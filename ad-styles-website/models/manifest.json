@@ -1,0 +1,7 @@
+{
+  "avatar": "models/avatar.glb",
+  "garments": {
+    "tee-black-oversized": "models/garments/tee-black-oversized.glb"
+  },
+  "avatarMobile": "models/avatar-mobile.glb"
+}
