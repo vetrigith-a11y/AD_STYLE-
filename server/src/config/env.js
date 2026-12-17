@@ -13,6 +13,7 @@ export const env = {
   jwtSecret: process.env.JWT_SECRET || "",
   sessionHours: Math.min(Math.max(Number(process.env.SESSION_HOURS) || 12, 1), 24 * 30),
   clientOrigins: list(process.env.CLIENT_ORIGIN),
+  adminClientOrigins: list(process.env.ADMIN_CLIENT_ORIGINS || "http://localhost:5173,http://127.0.0.1:5173,https://ad-style-studio.vercel.app"),
   publicUrl: (process.env.PUBLIC_URL || "").replace(/\/+$/, ""),
   googleVisionApiKey: process.env.GOOGLE_VISION_API_KEY || "",
   googleVisionWebDetectionEnabled: process.env.GOOGLE_VISION_WEB_DETECTION_ENABLED === "true",

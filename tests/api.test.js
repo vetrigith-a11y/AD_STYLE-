@@ -12,6 +12,7 @@ if (!/test/i.test(TEST_URI)) throw new Error("TEST_MONGODB_URI must point at a d
 process.env.MONGODB_URI = TEST_URI;
 process.env.JWT_SECRET = "test-secret-".padEnd(64, "x");
 process.env.CLIENT_ORIGIN = "http://storefront.test";
+process.env.ADMIN_CLIENT_ORIGINS = "http://admin.test";
 process.env.PUBLIC_URL = "";
 
 const { default: mongoose } = await import("mongoose");
@@ -117,6 +118,11 @@ describe("authentication and authorization", () => {
   it("blocks cross-origin admin writes", async () => {
     const response = await fetch(`${base}/api/admin/auth/logout`, { method: "POST", headers: { Origin: "http://evil.test" } });
     assert.equal(response.status, 403);
+  });
+
+  it("allows admin writes from the configured proxied admin origin", async () => {
+    const response = await fetch(`${base}/api/admin/auth/logout`, { method: "POST", headers: { Origin: "http://admin.test" } });
+    assert.equal(response.status, 200);
   });
 });
 

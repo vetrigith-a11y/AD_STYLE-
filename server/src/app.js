@@ -54,11 +54,12 @@ function storefrontCors(req, res, next) {
   return next();
 }
 
-/** CSRF defence in depth (the session cookie is also SameSite=Strict): admin writes must be same-origin. */
+/** CSRF defence in depth (the session cookie is also SameSite=Strict): admin writes must be same-origin or from the trusted proxied admin UI. */
 function sameOriginWrites(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   const origin = req.get("origin");
   if (!origin) return next();
+  if (env.adminClientOrigins.includes(origin)) return next();
   try {
     if (new URL(origin).host === req.get("host")) return next();
   } catch {
