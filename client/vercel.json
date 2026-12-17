@@ -3,6 +3,10 @@
     {
       "source": "/api/admin/:path*",
       "destination": "https://ad-style-adminserver-production.up.railway.app/api/admin/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }
