@@ -1,0 +1,538 @@
+import { createHash } from "node:crypto";
+import sql from "mssql";
+import { webSqlConfigured, webSqlConnectionConfig } from "../config/webSql.js";
+import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
+
+/*
+ * Website products in SQL Server: database AD_STYLE_WEBSITE (login adstyle_website_app).
+ *
+ *  - The only store for ad-styles-website products (replaces the MongoDB website fields for new work).
+ *  - Every product is tied to exactly one original Sigma product (SigmaProductId = Master_Inventory_Product.ID).
+ *    Stock is NEVER stored here: it is read live from Sigma (read-only) whenever it is shown.
+ *  - Photos and 3D files are files in the website folder; only their paths are stored here.
+ *  - Every create / update / delete also appends a row to ProductChangeLog (the app cannot edit or delete that log).
+ *  - All statements are parameterised. Child rows (colours, photos, sizes, details) are replaced as a set inside the
+ *    same transaction as the product row, so a product is never left half-saved.
+ */
+
+export const WEBSITE_CATEGORIES = ["shirts", "tshirts", "trousers", "jeans", "shoes"];
+
+let poolPromise = null;
+
+export function getWebPool() {
+  if (!webSqlConfigured()) {
+    const error = new Error("The website database is not configured. Set WEB_SQL_USER and WEB_SQL_PASSWORD (and WEB_SQL_SERVER / WEB_SQL_PORT) in server/.env.");
+    error.code = "WEB_SQL_NOT_CONFIGURED";
+    throw error;
+  }
+  if (!poolPromise) {
+    const pool = new sql.ConnectionPool(webSqlConnectionConfig());
+    pool.on("error", (error) => console.error("Website SQL pool error:", error.message));
+    poolPromise = pool.connect().catch((error) => {
+      poolPromise = null;
+      throw error;
+    });
+  }
+  return poolPromise;
+}
+
+export async function closeWebPool() {
+  if (!poolPromise) return;
+  const pool = await poolPromise.catch(() => null);
+  poolPromise = null;
+  if (pool) await pool.close();
+}
+
+/** Reserve one free-tier Vision Web Detection unit; queries are capped and audited in the existing log. */
+export async function reserveImageDiscoveryUnit({ productId, by }) {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) throw notFound("Product");
+  const now = new Date();
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const month = start.toISOString().slice(0, 7);
+  const limit = 1000;
+
+  return inTransaction(async (tx) => {
+    const [row] = await q(tx, `SELECT COUNT_BIG(*) AS used
+      FROM dbo.ProductChangeLog WITH (UPDLOCK, HOLDLOCK)
+      WHERE ChangeAction = 'update'
+        AND JSON_VALUE(DetailsJson, '$.imageDiscoveryUsage.provider') = @provider
+        AND ChangedAt >= @start AND ChangedAt < @end`, {
+      provider: [sql.VarChar(40), "google-web-detection"],
+      start: [sql.DateTime2(0), start],
+      end: [sql.DateTime2(0), end],
+    });
+    const used = Number(row?.used || 0);
+    if (used >= limit) {
+      throw new HttpError(429, "The free Google Web Detection monthly limit has been reached. No paid requests were made.");
+    }
+
+    await q(tx, `INSERT dbo.ProductChangeLog (ProductId, ChangeAction, ChangedBy, DetailsJson)
+      VALUES (@pid, 'update', @by, @details)`, {
+      pid: [sql.Int, pid],
+      by: [sql.NVarChar(80), who(by)],
+      details: [sql.NVarChar(sql.MAX), JSON.stringify({
+        fields: ["imageDiscoverySearch"],
+        imageDiscoveryUsage: { provider: "google-web-detection", month, units: 1 },
+      })],
+    });
+    return { used: used + 1, limit, resetAt: end.toISOString() };
+  });
+}
+
+/** Connection problems (not query errors): the routes answer 503 for these. */
+export function isWebDbUnavailable(error) {
+  if (!error) return false;
+  if (error.code === "WEB_SQL_NOT_CONFIGURED") return true;
+  if (error.name === "ConnectionError") return true;
+  return ["ESOCKET", "ETIMEOUT", "ELOGIN", "ECONNCLOSED", "EINSTLOOKUP", "ENOTOPEN"].includes(error.code);
+}
+
+const isUniqueViolation = (error) => error?.number === 2627 || error?.number === 2601;
+
+function bind(request, params) {
+  for (const [name, [type, value]] of Object.entries(params)) request.input(name, type, value);
+  return request;
+}
+async function q(runner, text, params = {}) {
+  const result = await bind(new sql.Request(runner), params).query(text);
+  return result.recordset || [];
+}
+
+async function inTransaction(fn) {
+  const pool = await getWebPool();
+  const tx = new sql.Transaction(pool);
+  await tx.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+  try {
+    const out = await fn(tx);
+    await tx.commit();
+    return out;
+  } catch (error) {
+    await tx.rollback().catch(() => {});
+    throw error;
+  }
+}
+
+const S = (v, max) => String(v ?? "").trim().slice(0, max);
+const who = (by) => S(by || "admin", 80);
+
+/** Stable website ID for a Sigma product (the same rule the MongoDB version used). */
+export function websiteIdFor(sigmaId) {
+  return `web-${createHash("sha256").update(`ad-style-website:${sigmaId}`).digest("hex").slice(24, 48)}`;
+}
+
+/* ---------------- reading ---------------- */
+
+const PRODUCT_COLUMNS = `ProductId, WebsiteId, Sku, SigmaProductId, WebsiteCategory, Kind, ProductType, Subcategory, Name, DisplayName,
+  Brand, Description, Fabric, Fit, Colour, Badge, Price, Mrp, Currency, PriceConfirmed, Status, WebsiteVisible, Featured, NewArrival,
+  FeaturedOnRail, RailOrder, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy`;
+
+/** Full products (with colours, photos, sizes, details, 3D model) in the document shape the admin and website use. */
+async function loadFull(runner, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.ProductId).join(",");
+  const idList = { ids: [sql.VarChar(sql.MAX), ids] };
+  const inIds = "ProductId IN (SELECT CAST(value AS int) FROM STRING_SPLIT(@ids, ','))";
+  const [colours, images, sizes, details, models] = [
+    await q(runner, `SELECT ColourId, ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder FROM dbo.ProductColours WHERE ${inIds} ORDER BY ProductId, SortOrder, ColourId`, idList),
+    await q(runner, `SELECT ImageId, ProductId, ColourId, ImageRole, Src, Label, IsCutout, SortOrder FROM dbo.ProductImages WHERE ${inIds} ORDER BY ProductId, SortOrder, ImageId`, idList),
+    await q(runner, `SELECT ProductId, Size, SortOrder FROM dbo.ProductSizes WHERE ${inIds} ORDER BY ProductId, SortOrder`, idList),
+    await q(runner, `SELECT ProductId, Label, Value, SortOrder FROM dbo.ProductDetails WHERE ${inIds} ORDER BY ProductId, SortOrder, DetailId`, idList),
+    await q(runner, `SELECT ProductId, GlbUrl, ModelKind, Validated, UpdatedAt FROM dbo.ProductModels3D WHERE ${inIds}`, idList),
+  ];
+  const by = (list) => list.reduce((m, r) => m.set(r.ProductId, [...(m.get(r.ProductId) || []), r]), new Map());
+  const cMap = by(colours), iMap = by(images), sMap = by(sizes), dMap = by(details);
+  const mMap = new Map(models.map((m) => [m.ProductId, m]));
+  return rows.map((r) => {
+    const imgs = iMap.get(r.ProductId) || [];
+    const role = (name) => imgs.filter((i) => i.ImageRole === name);
+    const model = mMap.get(r.ProductId);
+    return {
+      _id: r.ProductId,
+      id: r.WebsiteId,
+      sku: r.Sku,
+      sigmaId: r.SigmaProductId,
+      websiteCategory: r.WebsiteCategory,
+      category: r.WebsiteCategory,
+      kind: r.Kind,
+      type: r.ProductType,
+      subcategory: r.Subcategory,
+      name: r.Name,
+      displayName: r.DisplayName,
+      brand: r.Brand,
+      description: r.Description,
+      fabric: r.Fabric,
+      fit: r.Fit,
+      colour: r.Colour,
+      badge: r.Badge,
+      price: Number(r.Price),
+      compareAtPrice: Number(r.Mrp),
+      currency: r.Currency,
+      priceConfirmed: Boolean(r.PriceConfirmed),
+      status: r.Status,
+      websiteVisible: Boolean(r.WebsiteVisible),
+      featured: Boolean(r.Featured),
+      newArrival: Boolean(r.NewArrival),
+      featuredOnRail: Boolean(r.FeaturedOnRail),
+      railOrder: r.RailOrder,
+      websiteSizes: (sMap.get(r.ProductId) || []).map((s) => ({ size: s.Size })),
+      sizes: (sMap.get(r.ProductId) || []).map((s) => s.Size),
+      details: (dMap.get(r.ProductId) || []).map((d) => ({ label: d.Label, value: d.Value })),
+      colors: (cMap.get(r.ProductId) || []).map((c) => ({
+        name: c.Name,
+        hex: c.Hex,
+        rackImage: c.RackImage,
+        garmentModelUrl: c.GarmentModelUrl,
+        images: imgs.filter((i) => i.ImageRole === "colour" && i.ColourId === c.ColourId).map((i) => ({ src: i.Src, label: i.Label, fit: Boolean(i.IsCutout) })),
+      })),
+      images: {
+        card: role("card")[0]?.Src || "",
+        gallery: role("gallery").map((i) => i.Src),
+        railCutout: role("railCutout")[0]?.Src || "",
+        detail: role("detail")[0]?.Src || "",
+      },
+      model3d: model && model.GlbUrl ? { glbUrl: model.GlbUrl, kind: model.ModelKind, validated: Boolean(model.Validated), updatedAt: model.UpdatedAt } : null,
+      createdAt: r.CreatedAt,
+      createdBy: r.CreatedBy,
+      updatedAt: r.UpdatedAt,
+      updatedBy: r.UpdatedBy,
+    };
+  });
+}
+
+export async function getProduct(id, runner = null) {
+  const pid = Number(id);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const db = runner || (await getWebPool());
+  const rows = await q(db, `SELECT ${PRODUCT_COLUMNS} FROM dbo.Products WHERE ProductId = @id`, { id: [sql.Int, pid] });
+  return (await loadFull(db, rows))[0] || null;
+}
+
+/** Admin list. visible: "any" | "visible" | "hidden". */
+export async function listProducts({ visible = "any", category = "", search = "", limit = 200 } = {}) {
+  const pool = await getWebPool();
+  const where = ["1 = 1"];
+  const params = { limit: [sql.Int, Math.min(Math.max(Number(limit) || 200, 1), 500)] };
+  if (visible === "visible") where.push("WebsiteVisible = 1");
+  if (visible === "hidden") where.push("WebsiteVisible = 0");
+  if (category) { where.push("WebsiteCategory = @category"); params.category = [sql.VarChar(20), S(category, 20)]; }
+  if (search) {
+    where.push("(Name LIKE @search ESCAPE '\\' OR DisplayName LIKE @search ESCAPE '\\' OR Sku LIKE @search ESCAPE '\\' OR SigmaProductId LIKE @search ESCAPE '\\')");
+    params.search = [sql.NVarChar(200), `%${S(search, 100).replace(/[\\%_[]/g, (c) => `\\${c}`)}%`];
+  }
+  const rows = await q(pool, `SELECT TOP (@limit) ${PRODUCT_COLUMNS} FROM dbo.Products WHERE ${where.join(" AND ")} ORDER BY DisplayName, Name, ProductId`, params);
+  return loadFull(pool, rows);
+}
+
+/** Everything the public website may show: visible, categorised, linked to Sigma. */
+export async function listVisibleProducts() {
+  const pool = await getWebPool();
+  const rows = await q(pool, `SELECT ${PRODUCT_COLUMNS} FROM dbo.Products
+    WHERE WebsiteVisible = 1 AND SigmaProductId IS NOT NULL ORDER BY WebsiteCategory, RailOrder, DisplayName, Name`);
+  return loadFull(pool, rows);
+}
+
+/** Website products for these Sigma IDs: Map(sigmaId -> { productId, name, sku, visible, category }). */
+export async function productsBySigmaIds(sigmaIds) {
+  const ids = [...new Set((sigmaIds || []).filter(Boolean).map(String))];
+  if (!ids.length) return new Map();
+  const pool = await getWebPool();
+  const rows = await q(pool, `SELECT ProductId, SigmaProductId, Name, DisplayName, Sku, WebsiteVisible, WebsiteCategory FROM dbo.Products
+    WHERE SigmaProductId IN (SELECT value FROM OPENJSON(@ids))`, { ids: [sql.NVarChar(sql.MAX), JSON.stringify(ids)] });
+  return new Map(rows.map((r) => [r.SigmaProductId, {
+    productId: r.ProductId, name: r.DisplayName || r.Name, sku: r.Sku, visible: Boolean(r.WebsiteVisible), category: r.WebsiteCategory,
+  }]));
+}
+
+/* ---------------- writing ---------------- */
+
+async function log(tx, productId, action, by, details) {
+  await q(tx, `INSERT dbo.ProductChangeLog (ProductId, ChangeAction, ChangedBy, DetailsJson) VALUES (@pid, @action, @by, @json)`, {
+    pid: [sql.Int, productId ?? null], action: [sql.VarChar(20), action], by: [sql.NVarChar(80), who(by)],
+    json: [sql.NVarChar(sql.MAX), details ? JSON.stringify(details) : null],
+  });
+}
+
+async function replaceChildren(tx, pid, body) {
+  const P = { pid: [sql.Int, pid] };
+  if (body.colours !== undefined || body.images !== undefined) {
+    // photos reference colours, so photos go first
+    if (body.colours !== undefined && body.images !== undefined) await q(tx, "DELETE dbo.ProductImages WHERE ProductId = @pid", P);
+    else if (body.colours !== undefined) await q(tx, "DELETE dbo.ProductImages WHERE ProductId = @pid AND ImageRole = 'colour'", P);
+    else await q(tx, "DELETE dbo.ProductImages WHERE ProductId = @pid AND ImageRole <> 'colour'", P);
+  }
+  if (body.colours !== undefined) {
+    await q(tx, "DELETE dbo.ProductColours WHERE ProductId = @pid", P);
+    let order = 0;
+    for (const c of body.colours || []) {
+      const [row] = await q(tx, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
+        OUTPUT INSERTED.ColourId VALUES (@pid, @name, @hex, @rack, @garment, @order)`, {
+        ...P, name: [sql.NVarChar(60), S(c.name, 60)], hex: [sql.Char(7), String(c.hex).toLowerCase()], rack: [sql.NVarChar(500), S(c.rack, 500)],
+        garment: [sql.NVarChar(500), S(c.garmentModelUrl, 500)], order: [sql.Int, order++],
+      });
+      let k = 0;
+      for (const img of c.images || []) {
+        await q(tx, `INSERT dbo.ProductImages (ProductId, ColourId, ImageRole, Src, Label, IsCutout, SortOrder)
+          VALUES (@pid, @cid, 'colour', @src, @label, @cut, @order)`, {
+          ...P, cid: [sql.Int, row.ColourId], src: [sql.NVarChar(500), S(img.src, 500)], label: [sql.NVarChar(80), S(img.label, 80)],
+          cut: [sql.Bit, img.fit === true], order: [sql.Int, k++],
+        });
+      }
+    }
+  }
+  if (body.images !== undefined) {
+    const imgs = body.images || {};
+    const rows = [
+      ["card", imgs.card], ["detail", imgs.detail], ["railCutout", imgs.railCutout],
+      ...(imgs.gallery || []).map((src) => ["gallery", src]),
+    ].filter(([, src]) => S(src, 500));
+    let order = 0;
+    for (const [role, src] of rows) {
+      await q(tx, `INSERT dbo.ProductImages (ProductId, ColourId, ImageRole, Src, IsCutout, SortOrder) VALUES (@pid, NULL, @role, @src, @cut, @order)`, {
+        ...P, role: [sql.VarChar(12), role], src: [sql.NVarChar(500), S(src, 500)], cut: [sql.Bit, role === "railCutout"], order: [sql.Int, order++],
+      });
+    }
+  }
+  if (body.websiteSizes !== undefined) {
+    await q(tx, "DELETE dbo.ProductSizes WHERE ProductId = @pid", P);
+    let order = 0;
+    for (const s of body.websiteSizes || []) {
+      await q(tx, "INSERT dbo.ProductSizes (ProductId, Size, SortOrder) VALUES (@pid, @size, @order)", { ...P, size: [sql.NVarChar(12), S(s.size, 12)], order: [sql.Int, order++] });
+    }
+  }
+  if (body.details !== undefined) {
+    await q(tx, "DELETE dbo.ProductDetails WHERE ProductId = @pid", P);
+    let order = 0;
+    for (const d of body.details || []) {
+      await q(tx, "INSERT dbo.ProductDetails (ProductId, Label, Value, SortOrder) VALUES (@pid, @label, @value, @order)", {
+        ...P, label: [sql.NVarChar(40), S(d.label, 40)], value: [sql.NVarChar(200), S(d.value, 200)], order: [sql.Int, order++],
+      });
+    }
+  }
+  if (body.model3d !== undefined) await setModelRow(tx, pid, body.model3d);
+}
+
+async function setModelRow(tx, pid, model) {
+  const P = { pid: [sql.Int, pid] };
+  if (!model || !S(model.glbUrl, 500)) {
+    await q(tx, "DELETE dbo.ProductModels3D WHERE ProductId = @pid", P);
+    return;
+  }
+  await q(tx, `MERGE dbo.ProductModels3D WITH (HOLDLOCK) AS t
+    USING (SELECT @pid AS ProductId) AS s ON t.ProductId = s.ProductId
+    WHEN MATCHED THEN UPDATE SET GlbUrl = @url, ModelKind = @kind, Validated = @ok, UpdatedAt = SYSUTCDATETIME()
+    WHEN NOT MATCHED THEN INSERT (ProductId, GlbUrl, ModelKind, Validated) VALUES (@pid, @url, @kind, @ok);`, {
+    ...P, url: [sql.NVarChar(500), S(model.glbUrl, 500)], kind: [sql.VarChar(10), model.kind === "display" ? "display" : "tryon"], ok: [sql.Bit, model.validated === true],
+  });
+}
+
+/** Creates the website product for one Sigma product (one website product per Sigma ID). */
+export async function createProduct({ sigmaId, body, by }) {
+  const name = S(body.displayName, 160);
+  if (!name) throw badRequest("Enter a website product name.");
+  const sku = S(body.sku, 40).toUpperCase();
+  const visible = body.websiteVisible === true;
+  const confirmed = body.priceConfirmed === true;
+  if (confirmed && !(Number(body.price) > 0)) throw badRequest("Enter a price above 0 before confirming it.", { price: "Enter a price." });
+  try {
+    const pid = await inTransaction(async (tx) => {
+      const taken = await q(tx, "SELECT ProductId, DisplayName, Name FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE SigmaProductId = @sid", { sid: [sql.NVarChar(16), sigmaId] });
+      if (taken.length) throw conflict(`Sigma product "${sigmaId}" is already on the website as "${taken[0].DisplayName || taken[0].Name}".`);
+      const skuUsed = await q(tx, "SELECT 1 AS x FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE Sku = @sku", { sku: [sql.NVarChar(40), sku] });
+      if (skuUsed.length) throw conflict(`SKU ${sku} is already used by another product.`, { sku: "Already used." });
+      const [row] = await q(tx, `INSERT dbo.Products (WebsiteId, Sku, SigmaProductId, WebsiteCategory, Name, DisplayName, Brand, Description, Fabric, Fit, Colour, Badge,
+          Price, Mrp, PriceConfirmed, Status, WebsiteVisible, FeaturedOnRail, RailOrder, CreatedBy, UpdatedBy)
+        OUTPUT INSERTED.ProductId
+        VALUES (@wid, @sku, @sid, @cat, @name, @name, @brand, @desc, @fabric, @fit, @colour, @badge, @price, @mrp, @confirmed, @status, @visible, @rail, @railOrder, @by, @by)`, {
+        wid: [sql.NVarChar(80), websiteIdFor(sigmaId)], sku: [sql.NVarChar(40), sku], sid: [sql.NVarChar(16), sigmaId],
+        cat: [sql.VarChar(20), body.websiteCategory], name: [sql.NVarChar(160), name], brand: [sql.NVarChar(80), S(body.brand, 80)],
+        desc: [sql.NVarChar(2000), S(body.description, 2000)], fabric: [sql.NVarChar(120), S(body.fabric, 120)], fit: [sql.NVarChar(60), S(body.fit, 60)],
+        colour: [sql.NVarChar(60), S(body.colour, 60)], badge: [sql.NVarChar(40), S(body.badge, 40)],
+        price: [sql.Decimal(10, 2), Number(body.price) || 0], mrp: [sql.Decimal(10, 2), Number(body.mrp) || 0], confirmed: [sql.Bit, confirmed],
+        status: [sql.VarChar(10), visible ? "published" : "draft"], visible: [sql.Bit, visible], rail: [sql.Bit, body.featuredOnRail === true],
+        railOrder: [sql.Int, Number(body.railOrder) || 0], by: [sql.NVarChar(80), who(by)],
+      });
+      await replaceChildren(tx, row.ProductId, {
+        colours: body.colours || [], images: body.images || {}, websiteSizes: body.websiteSizes || [], details: body.details || [],
+        ...(body.model3d ? { model3d: body.model3d } : {}),
+      });
+      await log(tx, row.ProductId, "create", by, { sigmaId, sku, name, visible });
+      return row.ProductId;
+    });
+    return getProduct(pid);
+  } catch (error) {
+    if (isUniqueViolation(error)) throw conflict(`Sigma product "${sigmaId}" or SKU ${sku} is already used by another website product.`);
+    throw error;
+  }
+}
+
+const SCALARS = {
+  websiteCategory: ["WebsiteCategory", sql.VarChar(20), (v) => v],
+  displayName: ["DisplayName", sql.NVarChar(160), (v) => S(v, 160)],
+  colour: ["Colour", sql.NVarChar(60), (v) => S(v, 60)],
+  brand: ["Brand", sql.NVarChar(80), (v) => S(v, 80)],
+  description: ["Description", sql.NVarChar(2000), (v) => S(v, 2000)],
+  fabric: ["Fabric", sql.NVarChar(120), (v) => S(v, 120)],
+  fit: ["Fit", sql.NVarChar(60), (v) => S(v, 60)],
+  badge: ["Badge", sql.NVarChar(40), (v) => S(v, 40)],
+  featuredOnRail: ["FeaturedOnRail", sql.Bit, (v) => v === true],
+  railOrder: ["RailOrder", sql.Int, (v) => Number(v) || 0],
+};
+
+/** Partial update. Prices: changing price or MRP un-confirms the price unless the same request confirms it. */
+export async function updateProduct({ id, body, by }) {
+  const current = await getProduct(id);
+  if (!current) throw notFound("Product");
+  const pid = current._id;
+  const set = [];
+  const params = { pid: [sql.Int, pid], by: [sql.NVarChar(80), who(by)] };
+  for (const [key, [col, type, conv]] of Object.entries(SCALARS)) {
+    if (!(key in body)) continue;
+    if (key === "websiteCategory" && !body[key]) throw badRequest("Choose a website category.", { websiteCategory: "Choose a category." });
+    set.push(`${col} = @${key}`);
+    params[key] = [type, conv(body[key])];
+  }
+  if ("displayName" in body) { set.push("Name = @displayName"); }
+  if (body.sku !== undefined) {
+    const sku = S(body.sku, 40).toUpperCase();
+    set.push("Sku = @sku");
+    params.sku = [sql.NVarChar(40), sku];
+  }
+  const price = "price" in body ? (body.price ?? 0) : current.price;
+  const mrp = "mrp" in body ? (body.mrp || 0) : current.compareAtPrice;
+  const priceChanged = ("price" in body && Number(body.price ?? 0) !== current.price) || ("mrp" in body && Number(body.mrp || 0) !== current.compareAtPrice);
+  if ("price" in body) { set.push("Price = @price"); params.price = [sql.Decimal(10, 2), Number(price) || 0]; }
+  if ("mrp" in body) { set.push("Mrp = @mrp"); params.mrp = [sql.Decimal(10, 2), Number(mrp) || 0]; }
+  if (mrp && price && mrp < price) throw badRequest("The MRP cannot be lower than the selling price.", { mrp: "MRP must be at least the price." });
+  let confirmed = current.priceConfirmed;
+  if ("priceConfirmed" in body) confirmed = body.priceConfirmed === true;
+  else if (priceChanged) confirmed = false;
+  if (confirmed && !(Number(price) > 0)) throw badRequest("Enter a price above 0 before confirming it.", { price: "Enter a price." });
+  if (confirmed !== current.priceConfirmed || "priceConfirmed" in body) { set.push("PriceConfirmed = @confirmed"); params.confirmed = [sql.Bit, confirmed]; }
+  const visible = "websiteVisible" in body ? body.websiteVisible === true : current.websiteVisible;
+  if (visible && !current.sigmaId) throw badRequest("This product has no Sigma product, so it cannot be shown on the website.", { websiteVisible: "No Sigma product." });
+  if ("websiteVisible" in body) {
+    set.push("WebsiteVisible = @visible", "Status = @status");
+    params.visible = [sql.Bit, visible];
+    params.status = [sql.VarChar(10), visible ? "published" : "draft"];
+  }
+  const children = ["colours", "images", "websiteSizes", "details", "model3d"].filter((k) => k in body);
+  if (!set.length && !children.length) throw badRequest("Nothing to update.");
+  try {
+    await inTransaction(async (tx) => {
+      if (body.sku !== undefined) {
+        const used = await q(tx, "SELECT 1 AS x FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE Sku = @sku AND ProductId <> @pid", { sku: params.sku, pid: params.pid });
+        if (used.length) throw conflict(`SKU ${params.sku[1]} is already used by another product.`, { sku: "Already used." });
+      }
+      set.push("UpdatedAt = SYSUTCDATETIME()", "UpdatedBy = @by");
+      await q(tx, `UPDATE dbo.Products SET ${set.join(", ")} WHERE ProductId = @pid`, params);
+      if (children.length) await replaceChildren(tx, pid, Object.fromEntries(children.map((k) => [k, body[k]])));
+      const action = "websiteVisible" in body && visible !== current.websiteVisible ? (visible ? "publish" : "unpublish") : "update";
+      await log(tx, pid, action, by, { fields: Object.keys(body) });
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) throw conflict("That SKU is already used by another product.", { sku: "Already used." });
+    throw error;
+  }
+  return getProduct(pid);
+}
+
+/** Sets (or clears, with null) only the 3D model row. */
+export async function setModel3d({ id, model, by }) {
+  const current = await getProduct(id);
+  if (!current) throw notFound("Product");
+  await inTransaction(async (tx) => {
+    await setModelRow(tx, current._id, model);
+    await q(tx, "UPDATE dbo.Products SET UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @by WHERE ProductId = @pid", { pid: [sql.Int, current._id], by: [sql.NVarChar(80), who(by)] });
+    await log(tx, current._id, "update", by, { model3d: model ? model.glbUrl : null });
+  });
+  return getProduct(current._id);
+}
+
+/** Deletes the product rows (the change log keeps a copy). Returns the deleted product so its files can be moved aside. */
+export async function deleteProduct({ id, by }) {
+  const current = await getProduct(id);
+  if (!current) throw notFound("Product");
+  const P = { pid: [sql.Int, current._id] };
+  await inTransaction(async (tx) => {
+    await q(tx, "UPDATE dbo.SigmaLinkImport SET ResolvedProductId = NULL WHERE ResolvedProductId = @pid", P);
+    for (const table of ["ProductImages", "ProductColours", "ProductSizes", "ProductDetails", "ProductModels3D"]) {
+      await q(tx, `DELETE dbo.${table} WHERE ProductId = @pid`, P);
+    }
+    await q(tx, "DELETE dbo.Products WHERE ProductId = @pid", P);
+    await log(tx, current._id, "delete", by, { snapshot: current });
+  });
+  return current;
+}
+
+/** Staging copy of a MongoDB Sigma link (e.g. the orphaned BA-3598 link). Idempotent. */
+export async function importSigmaLink({ sourceCollection, sourceRecordId, sourceProductRef, sigmaId, linkedBy, linkedAt, notes }) {
+  return inTransaction(async (tx) => {
+    const exists = await q(tx, "SELECT ImportId FROM dbo.SigmaLinkImport WHERE SourceSystem = 'mongodb' AND SourceCollection = @c AND SourceRecordId = @r", {
+      c: [sql.NVarChar(64), sourceCollection], r: [sql.NVarChar(64), sourceRecordId],
+    });
+    if (exists.length) return { importId: exists[0].ImportId, created: false };
+    const [row] = await q(tx, `INSERT dbo.SigmaLinkImport (SourceCollection, SourceRecordId, SourceProductRef, SigmaProductId, LinkedBy, LinkedAt, Notes)
+      OUTPUT INSERTED.ImportId VALUES (@c, @r, @ref, @sid, @by, @at, @notes)`, {
+      c: [sql.NVarChar(64), sourceCollection], r: [sql.NVarChar(64), sourceRecordId], ref: [sql.NVarChar(64), sourceProductRef || null],
+      sid: [sql.NVarChar(16), sigmaId], by: [sql.NVarChar(80), who(linkedBy)], at: [sql.DateTime2(0), linkedAt || null], notes: [sql.NVarChar(400), S(notes, 400)],
+    });
+    await log(tx, null, "import", "migration", { sourceCollection, sourceRecordId, sigmaId });
+    return { importId: row.ImportId, created: true };
+  });
+}
+
+/* ---------------- other codes (e.g. the executive's number 7994 for Sigma BA-3598) ---------------- */
+
+/** Sigma IDs whose other code equals this text exactly (trimmed, case ignored). [{ sigmaId, code }] */
+export async function sigmaIdsForCode(text) {
+  const code = S(text, 40);
+  if (!code) return [];
+  const pool = await getWebPool();
+  const rows = await q(pool, "SELECT SigmaProductId, Code FROM dbo.SigmaOtherCodes WHERE Code = @code", { code: [sql.NVarChar(40), code] });
+  return rows.map((r) => ({ sigmaId: r.SigmaProductId, code: r.Code }));
+}
+
+/** Other codes of these Sigma products: Map(sigmaId -> [{ id, code, label }]). */
+export async function codesForSigmaIds(sigmaIds) {
+  const ids = [...new Set((sigmaIds || []).filter(Boolean).map(String))];
+  if (!ids.length) return new Map();
+  const pool = await getWebPool();
+  const rows = await q(pool, `SELECT CodeId, Code, Label, SigmaProductId, CreatedBy, CreatedAt FROM dbo.SigmaOtherCodes
+    WHERE SigmaProductId IN (SELECT value FROM OPENJSON(@ids)) ORDER BY CodeId`, { ids: [sql.NVarChar(sql.MAX), JSON.stringify(ids)] });
+  const out = new Map();
+  for (const r of rows) out.set(r.SigmaProductId, [...(out.get(r.SigmaProductId) || []), { id: r.CodeId, code: r.Code, label: r.Label, createdBy: r.CreatedBy, createdAt: r.CreatedAt }]);
+  return out;
+}
+
+export async function addCode({ sigmaId, code, label, by }) {
+  const c = S(code, 40);
+  if (!c) throw badRequest("Enter the other code.", { code: "Enter a code." });
+  const pool = await getWebPool();
+  const [used] = await q(pool, "SELECT SigmaProductId FROM dbo.SigmaOtherCodes WHERE Code = @code", { code: [sql.NVarChar(40), c] });
+  if (used) throw conflict(used.SigmaProductId === sigmaId ? `Code ${c} is already saved for ${sigmaId}.` : `Code ${c} is already used for Sigma product ${used.SigmaProductId}.`);
+  try {
+    const [row] = await q(pool, `INSERT dbo.SigmaOtherCodes (Code, SigmaProductId, Label, CreatedBy) OUTPUT INSERTED.CodeId VALUES (@code, @sid, @label, @by)`, {
+      code: [sql.NVarChar(40), c], sid: [sql.NVarChar(16), sigmaId], label: [sql.NVarChar(60), S(label, 60)], by: [sql.NVarChar(80), who(by)],
+    });
+    return { id: row.CodeId, code: c, label: S(label, 60), sigmaId };
+  } catch (error) {
+    if (isUniqueViolation(error)) throw conflict(`Code ${c} is already used for another Sigma product.`);
+    throw error;
+  }
+}
+
+export async function deleteCode({ id }) {
+  const cid = Number(id);
+  if (!Number.isInteger(cid) || cid <= 0) throw notFound("Code");
+  const pool = await getWebPool();
+  const rows = await q(pool, "DELETE dbo.SigmaOtherCodes OUTPUT DELETED.Code, DELETED.SigmaProductId WHERE CodeId = @id", { id: [sql.Int, cid] });
+  if (!rows.length) throw notFound("Code");
+  return { code: rows[0].Code, sigmaId: rows[0].SigmaProductId };
+}
+
+/** True when the table is missing (the add-other-codes.sql script has not been run yet). */
+export const isMissingCodesTable = (error) => error?.number === 208 && /SigmaOtherCodes/i.test(error.message || "");
+
+export { sql };

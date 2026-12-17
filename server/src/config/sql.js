@@ -1,0 +1,45 @@
+import { env } from "./env.js"; // loads server/.env
+
+/*
+ * Connection settings for the shop's Microsoft SQL Server (Sigma billing database).
+ * Read only from server-side environment variables; never sent to the browser or returned by any API.
+ */
+const bool = (value, fallback) => (value === undefined || value === "" ? fallback : /^(1|true|yes)$/i.test(value));
+
+export const sqlEnv = {
+  server: process.env.SQL_SERVER || "",
+  // A named instance such as SQLEXPRESS normally listens on a dynamic port: set SQL_PORT to it,
+  // or set SQL_INSTANCE so the driver asks the SQL Browser service (UDP 1434) for the port.
+  port: process.env.SQL_PORT ? Number(process.env.SQL_PORT) : undefined,
+  instanceName: process.env.SQL_INSTANCE || undefined,
+  database: process.env.SQL_DATABASE || "AD_STYLES2026",
+  user: process.env.SQL_USER || "",
+  password: process.env.SQL_PASSWORD || "",
+  encrypt: bool(process.env.SQL_ENCRYPT, true),
+  trustServerCertificate: bool(process.env.SQL_TRUST_SERVER_CERTIFICATE, false),
+};
+
+export const sqlConfigured = () => Boolean(sqlEnv.server && sqlEnv.user && sqlEnv.password);
+
+export function sqlConnectionConfig() {
+  return {
+    server: sqlEnv.server,
+    port: sqlEnv.port,
+    database: sqlEnv.database,
+    user: sqlEnv.user,
+    password: sqlEnv.password,
+    options: {
+      encrypt: sqlEnv.encrypt,
+      trustServerCertificate: sqlEnv.trustServerCertificate,
+      instanceName: sqlEnv.port ? undefined : sqlEnv.instanceName,
+      appName: "AD STYLE admin (read-only)",
+      readOnlyIntent: true,
+    },
+    pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
+    connectionTimeout: 15_000,
+    requestTimeout: 60_000,
+  };
+}
+
+// Keep the unused import referenced so linters don't drop the .env side effect.
+void env;
