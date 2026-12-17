@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/admin/:path*",
+      "destination": "https://ad-style-adminserver-production.up.railway.app/api/admin/:path*"
+    }
+  ]
+}
