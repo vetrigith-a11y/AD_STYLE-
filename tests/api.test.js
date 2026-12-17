@@ -124,6 +124,14 @@ describe("authentication and authorization", () => {
     const response = await fetch(`${base}/api/admin/auth/logout`, { method: "POST", headers: { Origin: "http://admin.test" } });
     assert.equal(response.status, 200);
   });
+
+  it("allows admin writes through the current Vercel alias", async () => {
+    const response = await fetch(`${base}/api/admin/auth/logout`, {
+      method: "POST",
+      headers: { Origin: "https://ad-style-rho.vercel.app" },
+    });
+    assert.equal(response.status, 200);
+  });
 });
 
 describe("SQL website product validation", () => {
