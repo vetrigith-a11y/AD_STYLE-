@@ -74,7 +74,7 @@ async function main() {
     line(table([privileges]));
     line(privileges.readOnly
       ? "✅ This login is read-only, as required for inspection."
-      : "❌ **This login can change data.** Use a dedicated read-only login (db_datareader) for the website and for inspection. Do not use Sigma's own login.");
+      : "❌ **This login can change data.** Use adstyle_web_ro with the explicit read-only grants required by sqlVerifyLogin.js. Do not use a fixed database role or Sigma's own login.");
     line();
   }
 
