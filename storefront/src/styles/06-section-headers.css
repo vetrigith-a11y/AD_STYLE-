@@ -1,0 +1,7 @@
+/* section headers */
+.sechead{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:28px}
+.rcount{font:500 12px var(--f-mono);letter-spacing:.14em;color:var(--mute);white-space:nowrap}
+.rcount b{font-family:var(--f-display);font-size:clamp(40px,5vw,64px);font-weight:500;color:inherit;margin-right:6px;letter-spacing:0}
+.note{margin:26px 0 0;font:400 11px var(--f-mono);letter-spacing:.08em;color:var(--mute)}
+.nogl{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;font:400 12px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+

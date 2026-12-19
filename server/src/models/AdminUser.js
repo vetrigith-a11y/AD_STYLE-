@@ -22,9 +22,8 @@ const adminUserSchema = new mongoose.Schema({
   lockUntil: { type: Date },
 }, { timestamps: true, versionKey: false, collection: "admin_users" });
 
-adminUserSchema.pre("validate", function requireSignInId(next) {
+adminUserSchema.pre("validate", function requireSignInId() {
   if (!this.username && !this.email) this.invalidate("username", "An admin needs a username or an email to sign in with.");
-  next();
 });
 
 adminUserSchema.methods.setPassword = async function setPassword(password) {

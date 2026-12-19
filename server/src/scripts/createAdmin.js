@@ -6,9 +6,10 @@
  */
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import mongoose from "mongoose";
-import { env } from "../config/env.js";
-import AdminUser from "../models/AdminUser.js";
+import bcrypt from "bcryptjs";
+import "../config/env.js";
+import { adminAuthSqlConfigured } from "../config/adminAuthSql.js";
+import { adminAuthRepository, closeAdminAuthPool } from "../services/adminAuthRepository.js";
 import { passwordHint, passwordRule } from "../routes/auth.js";
 
 function promptHidden(question) {
@@ -33,7 +34,7 @@ async function main() {
   if ((!username && !email) || !values.name) throw new Error('Usage: npm run create-admin -- --username ezhil --name "Ezhil" [--email you@example.com] [--role owner]');
   if (username && !/^[a-z0-9._-]{3,40}$/.test(username)) throw new Error("--username: use 3–40 letters, numbers, dots, dashes or underscores.");
   if (!["owner", "manager", "staff"].includes(values.role)) throw new Error("--role must be owner, manager or staff.");
-  if (!env.mongoUri) throw new Error("Set MONGODB_URI in server/.env first.");
+  if (!adminAuthSqlConfigured()) throw new Error("Configure ADMIN_AUTH_SQL_* for the dedicated AD_STYLE_ADMIN_AUTH database first.");
 
   let password = process.env.ADMIN_PASSWORD;
   if (!password) {
@@ -44,18 +45,24 @@ async function main() {
   const check = passwordRule.safeParse(password);
   if (!check.success) throw new Error(check.error.issues[0].message);
 
-  await mongoose.connect(env.mongoUri);
-  let user = await AdminUser.findOne({ $or: [...(username ? [{ username }] : []), ...(email ? [{ email }] : [])] });
+  const found = await Promise.all([...new Set([username, email].filter(Boolean))].map((login) => adminAuthRepository.findByLogin(login)));
+  const matches = [...new Map(found.filter(Boolean).map((user) => [String(user._id), user])).values()];
+  if (matches.length > 1) throw new Error("The supplied username and email belong to different admin accounts.");
+  let user = matches[0];
   const created = !user;
-  if (!user) user = new AdminUser({ username, email, name: values.name.trim(), role: values.role });
-  else {
-    user.tokenVersion += 1;
-    user.active = true;
-    user.lockUntil = undefined;
-    user.failedLogins = 0;
+  const passwordHash = await bcrypt.hash(password, 12);
+  if (!user) {
+    user = await adminAuthRepository.createUser({
+      username,
+      email,
+      name: values.name.trim(),
+      role: values.role,
+      passwordHash,
+    });
+  } else {
+    user = await adminAuthRepository.resetPassword(user._id, passwordHash);
+    if (!user) throw new Error("The selected admin account no longer exists.");
   }
-  await user.setPassword(password);
-  await user.save();
   const id = user.username || user.email;
   console.info(created ? `Created ${user.role} account "${id}".` : `Reset the password for "${id}" (${user.role}).`);
 }
@@ -65,4 +72,4 @@ main()
     console.error(error.message || error);
     process.exitCode = 1;
   })
-  .finally(() => mongoose.disconnect());
+  .finally(() => closeAdminAuthPool());

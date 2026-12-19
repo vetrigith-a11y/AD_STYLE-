@@ -1,8 +1,8 @@
 /*
  * Live tests for the read-only Sigma API (/api/admin/sigma/*).
  * MongoDB: a throwaway test database (dropped before and after).
- * SQL Server: the REAL Sigma database via the read-only login in server/.env, read-only.
- * If SQL Server is unreachable, the live tests are skipped (never faked).
+ * SQL Server: an explicitly configured local disposable synthetic database only.
+ * The live tests are skipped unless the approved local test target is configured.
  */
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -11,10 +11,13 @@ import { after, before, describe, it } from "node:test";
 process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/ad_style_admin_sigma_test";
 process.env.JWT_SECRET = "sigma-test-secret-".padEnd(64, "x");
 process.env.PASSWORD_POLICY = "strict";
+const { assertLocalTestMongoUri } = await import("./helpers/assertLocalTestMongoUri.js");
+assertLocalTestMongoUri(process.env.MONGODB_URI);
 
 const { default: mongoose } = await import("mongoose");
 const { default: app } = await import("../server/src/app.js");
-const { default: AdminUser } = await import("../server/src/models/AdminUser.js");
+const { default: bcrypt } = await import("bcryptjs");
+const { createMemoryAdminAuthRepository } = await import("./helpers/adminAuthMemory.js");
 const { default: Product } = await import("../server/src/models/Product.js");
 const sigma = await import("../server/src/services/sigma.js");
 const sqlServer = await import("../server/src/services/sqlServer.js");
@@ -43,6 +46,9 @@ function client() {
 const owner = client();
 const staff = client();
 const anon = client();
+const adminAuthRepository = createMemoryAdminAuthRepository();
+app.locals.adminAuthRepository = adminAuthRepository;
+app.locals.phaseOneReadOnly = false;
 let websiteProductId;
 
 before(async () => {
@@ -50,9 +56,7 @@ before(async () => {
   await mongoose.connection.dropDatabase();
   await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()));
   for (const [username, role] of [["owner", "owner"], ["staff", "staff"]]) {
-    const user = new AdminUser({ username, name: role, role });
-    await user.setPassword(PASSWORD);
-    await user.save();
+    await adminAuthRepository.createUser({ username, name: role, role, passwordHash: await bcrypt.hash(PASSWORD, 12) });
   }
   const product = await Product.create({ id: "test-shirt", sku: "TST-01", category: "shirts", name: "Test Shirt", description: "A test product for link checks.", price: 999, colors: [{ name: "White", hex: "#ffffff", images: [] }] });
   websiteProductId = String(product._id);

@@ -1,0 +1,16 @@
+/* ===== T-shirts: 3D garment rail (Three.js); the photo rail styles above stay for the no-WebGL fallback ===== */
+html.smooth-wheel,html.gsap-on{scroll-behavior:auto}
+html.lenis,html.lenis body{height:auto}
+.lenis.lenis-stopped{overflow:hidden}
+.lenis.lenis-smooth iframe{pointer-events:none}
+.rackwrap.r3{--r3ch:520px;overflow:hidden}
+.r3stage{position:relative;height:calc(var(--r3ch) + 104px)}
+.r3cv{position:absolute;left:0;top:0;width:100%;height:var(--r3ch);display:block;touch-action:pan-y;opacity:0;transition:opacity .5s var(--ease)}
+.r3.ready .r3cv{opacity:1}
+.r3load{position:absolute;left:0;right:0;top:calc(var(--r3ch)*.42);margin:0;text-align:center;font:400 11px var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute-l);transition:opacity .4s}
+.r3.ready .r3load{opacity:0;visibility:hidden}
+.r3tags{position:absolute;left:0;right:0;top:calc(var(--r3ch) - 6px);height:104px}
+.r3 .ttag{left:0;top:0;will-change:transform}
+.r3 .rarrow{top:calc(var(--r3ch)*.5)}
+.r3:not(.pan) .rarrow{display:none}
+@media(prefers-reduced-motion:reduce){.r3cv{transition:none}}

@@ -49,7 +49,7 @@ export async function mergeCustomerCart(customerId, guestItems) {
   const cart = await CustomerCart.findOneAndUpdate(
     { customer: customerId },
     { $setOnInsert: { customer: customerId, items: [] } },
-    { new: true, upsert: true },
+    { returnDocument: "after", upsert: true },
   );
   cart.items = mergeCartItems(cart.items, incoming);
   await cart.save();
@@ -61,7 +61,7 @@ export async function replaceCustomerCart(customerId, items) {
   const cart = await CustomerCart.findOneAndUpdate(
     { customer: customerId },
     { $set: { items: normalized }, $setOnInsert: { customer: customerId } },
-    { new: true, upsert: true, runValidators: true },
+    { returnDocument: "after", upsert: true, runValidators: true },
   );
   return cart.items;
 }
@@ -73,7 +73,7 @@ async function acquireLock(sigmaId, owner) {
       const lock = await CheckoutLock.findOneAndUpdate(
         { _id: sigmaId, $or: [{ lockedUntil: { $lte: new Date() } }, { owner }] },
         { $set: { owner, lockedUntil: new Date(until) } },
-        { new: true, upsert: true, setDefaultsOnInsert: true },
+        { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
       );
       if (lock?.owner === owner) return;
     } catch (error) {

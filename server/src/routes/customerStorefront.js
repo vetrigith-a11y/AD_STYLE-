@@ -86,12 +86,21 @@ async function finishVerifiedPayment(order, paymentId) {
       },
       $push: { statusHistory: { status: order.status, note: "Payment verified by Razorpay.", by: "Razorpay", at: new Date() } },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   return Boolean(updated);
 }
 
 router.use(requireStorefrontOrigin);
+
+const commerceUnavailable = (req, res, next) => {
+  if (req.app.locals.phaseOneCommerceDisabled === false) return next();
+  return res.status(503).json({ error: "Customer commerce is disabled until the SQL migration is complete." });
+};
+router.use("/cart", commerceUnavailable);
+router.use("/orders", commerceUnavailable);
+router.use("/payments", commerceUnavailable);
+router.use("/checkout", commerceUnavailable);
 
 router.post("/auth/register", customerRateLimit(10), validate(z.object({
   name: z.string().trim().min(2, "Enter your name.").max(120),
@@ -268,7 +277,7 @@ router.post("/payments/orders", requireCustomer, customerRateLimit(10), validate
         $set: { "payment.status": "failed", status: "cancelled", reservationExpiresAt: null },
         $push: { statusHistory: { status: "cancelled", note: "Payment provider could not start checkout.", by: "System", at: new Date() } },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (failedOrder) {
       await Customer.updateOne(
@@ -309,7 +318,7 @@ router.post("/payments/cancel", requireCustomer, validate(z.object({ orderId: z.
       $set: { "payment.status": "failed", status: "cancelled", reservationExpiresAt: null },
       $push: { statusHistory: { status: "cancelled", note: "Customer cancelled before payment checkout started.", by: "Customer", at: new Date() } },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!order) throw conflict("The payment provider must confirm cancellation before the order can be released.");
   await Customer.updateOne({ _id: req.customer._id }, { $inc: { ordersCount: -1, totalSpent: -order.total } });

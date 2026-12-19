@@ -1,0 +1,32 @@
+/* ===== HOME THEME v2: pure white hero, crimson logo, bold AD (colours and logo weight only; the scroll animation is untouched) ===== */
+:root{--hx-red:#b30f1c;--hx-red-hi:#cc1a24;--hx-red-lo:#8c0a14;--hx-weight:4px}
+/* logo red: a deep, saturated crimson with a slight top-to-bottom depth */
+#lg-grad stop:nth-child(1){stop-color:var(--hx-red-hi)}
+#lg-grad stop:nth-child(2){stop-color:var(--hx-red)}
+#lg-grad stop:nth-child(3){stop-color:var(--hx-red-lo)}
+#lg-shine stop{stop-color:#ffffff}
+/* thicker strokes on "AD" only: its three moving pieces, and in the finished logos a clipped copy (use.hx-ad) that covers only the AD area; "Styles" keeps its original weight */
+.lp[data-n="A"] path,.lp[data-n="D"] path,.lp[data-n="foot"] path,.logo-svg use.hx-ad{stroke:url(#lg-grad);stroke-width:var(--hx-weight);stroke-linejoin:round;stroke-linecap:round;paint-order:stroke fill}
+.logo-glow svg{fill:rgba(179,15,28,.09)}
+/* pure white page behind the animation */
+.hero{background:#fff}
+.hero .hero-stick{background:#fff}
+.hero .hl-veil{background:linear-gradient(180deg,rgba(10,10,11,0) 50%,rgba(10,10,11,.08) 100%)}
+.hero .hero-frame{border-color:rgba(10,10,11,.08)}
+/* text around the logo: near-black and red on white */
+.hero .hero-eye{color:var(--hx-red)}
+.hero .hero-rule i{background:linear-gradient(90deg,rgba(179,15,28,0),rgba(179,15,28,.55))}
+.hero .hero-rule b{background:var(--hx-red)}
+.hero .hero-tag{color:#111}
+.hero .hero-sub{color:#555}
+.hero .hint{color:var(--hx-red)}
+.hero .hint::after{background:linear-gradient(var(--hx-red),transparent)}
+.hero .hero-cta .btn.brand{background:var(--hx-red);border-color:var(--hx-red);box-shadow:0 14px 26px -14px rgba(179,15,28,.7)}
+.hero .hero-cta .btn.brand:hover{background:var(--hx-red-lo);border-color:var(--hx-red-lo)}
+.hero .hero-cta .btn:not(.brand):hover{background:#111;color:#fff}
+/* top bar: white to sit cleanly on the white page; its small logo in the same bold red */
+.nav{--brand:var(--hx-red);background:rgba(255,255,255,.94);border-bottom-color:rgba(10,10,11,.08)}
+.prog{background:var(--hx-red)}
+.nav>.brand svg{fill:var(--hx-red)}
+.nav>.brand svg use.hx-ad{stroke:var(--hx-red);stroke-width:var(--hx-weight);stroke-linejoin:round;paint-order:stroke fill}
+@media(max-width:1040px){.nav ul{background:#fff;border-bottom-color:rgba(10,10,11,.08)}}

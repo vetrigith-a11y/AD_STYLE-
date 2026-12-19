@@ -1,0 +1,5 @@
+/* ===== nav: saved hearts ===== */
+.heartbtn{display:inline-flex;align-items:center;gap:6px;background:none;border:1px solid var(--ink);border-radius:999px;padding:7px 11px;cursor:pointer;color:var(--ink);transition:background .3s,color .3s}
+.heartbtn b{display:inline-grid;place-items:center;min-width:20px;height:20px;border-radius:999px;background:var(--brand);color:#fff;font:500 11px var(--f-mono);padding:0 5px}
+.heartbtn:hover{background:var(--ink);color:var(--cream)}
+

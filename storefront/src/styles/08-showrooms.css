@@ -1,0 +1,41 @@
+/* ===== photo hanger showrooms: real photographs hung on a rail ===== */
+.room{padding-block:clamp(64px,9vw,120px) clamp(40px,5vw,72px)}
+.rackwrap{--s:.5;--rt:62px;--pad:clamp(24px,6vw,96px);position:relative;margin-top:clamp(24px,3.4vw,44px);overflow:hidden;background:radial-gradient(70% 100% at 50% 0%,var(--wall-hi),var(--wall) 78%)}
+.room.dark .rackwrap{--wall:#2c2b2f;--wall-hi:#47464c;--edge:#0a0a0b;--tagc:var(--paper);--tagbg:rgba(255,255,255,.09);--offc:#f08f89}
+.room.light .rackwrap{--wall:#c7c2be;--wall-hi:#dddad6;--edge:#f4f4f1;--tagc:var(--ink);--tagbg:rgba(10,10,11,.07);--offc:var(--brand)}
+.rackwrap::before,.rackwrap::after{content:"";position:absolute;top:0;bottom:0;width:clamp(30px,9vw,150px);z-index:30;pointer-events:none;transition:opacity .4s}
+.rackwrap::before{left:0;background:linear-gradient(to right,var(--edge),transparent)}
+.rackwrap::after{right:0;background:linear-gradient(to left,var(--edge),transparent)}
+.rackwrap.at-start::before,.rackwrap.at-end::after{opacity:0}
+.rackwrap .rarrow{transition:opacity .35s,background .3s,color .3s}
+.rackwrap.at-start .rarrow.prev,.rackwrap.at-end .rarrow.next{opacity:0;pointer-events:none}
+.rack{position:relative;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;cursor:grab;outline:none}
+.rack::-webkit-scrollbar{display:none}
+.rack.drag{cursor:grabbing;user-select:none}
+.rack:focus-visible{outline:2px solid currentColor;outline-offset:-6px}
+.rtrack{position:relative}
+.rail{position:absolute;left:0;right:0;top:calc(var(--rt) - 5px);height:10px;border-radius:5px;z-index:0;background:linear-gradient(#aeb1b7,#4b4d53 42%,#141518);box-shadow:0 14px 20px -6px rgba(0,0,0,.55)}
+.post{position:absolute;top:0;width:9px;height:calc(var(--rt) - 2px);z-index:0;background:linear-gradient(90deg,#26272a,#a0a3a9 45%,#1a1b1e);border-radius:0 0 3px 3px}
+.hg{position:absolute;padding:0;margin:0;border:0;background:none;cursor:pointer;color:inherit;filter:drop-shadow(8px 14px 12px rgba(0,0,0,.42));transition:filter .5s var(--ease)}
+.hgi{display:block;width:100%;height:100%;transform-origin:var(--ox) var(--oy);will-change:transform}
+.hg img{display:block;width:100%;height:100%;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.hg:hover,.hg.hot,.hg:focus-visible{filter:drop-shadow(15px 26px 18px rgba(0,0,0,.55)) brightness(1.07)}
+.hg:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.hgi.swing{animation:swing 1.9s var(--ease)}
+.rackwrap.in:not(.settled) .hgi{animation:sway 2.8s var(--ease) backwards;animation-delay:calc(var(--k)*150ms)}
+@keyframes swing{0%{transform:rotate(0)}18%{transform:rotate(2.6deg)}40%{transform:rotate(-1.9deg)}62%{transform:rotate(1.1deg)}82%{transform:rotate(-.5deg)}100%{transform:rotate(0)}}
+@keyframes sway{0%{transform:rotate(0)}25%{transform:rotate(1.5deg)}55%{transform:rotate(-1deg)}80%{transform:rotate(.4deg)}100%{transform:rotate(0)}}
+.ttag{position:absolute;display:grid;gap:5px;justify-items:center;align-content:start;text-align:center;background:none;border:0;padding:8px 6px;border-radius:14px;color:var(--tagc);cursor:pointer;transition:background .35s}
+.ttag:hover,.ttag.hot{background:var(--tagbg)}
+.ttag .tn{font:500 clamp(14px,1.25vw,17px)/1.15 var(--f-display);text-wrap:balance}
+.ttag .tp{display:flex;flex-wrap:wrap;gap:2px 8px;justify-content:center;align-items:baseline;font:500 12px var(--f-mono)}
+.ttag .tp b{font-weight:500}
+.ttag .tp s{opacity:.55;font-weight:400}
+.ttag .tp em{font-style:normal;color:var(--offc);font-size:11px}
+.rhint{margin:18px 0 0;font:400 11px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.round{width:42px;height:42px;border-radius:50%;border:1px solid currentColor;background:none;cursor:pointer;display:grid;place-items:center;transition:background .3s,color .3s}
+.rarrow{position:absolute;top:44%;z-index:31;margin-top:-21px;background:rgba(10,10,11,.72);color:#f4f4f1}
+.rarrow.prev{left:max(12px,env(safe-area-inset-left,0px))}.rarrow.next{right:max(12px,env(safe-area-inset-right,0px))}
+.rarrow:hover{background:var(--paper);color:var(--ink)}
+@media(max-width:700px){.rackwrap{--rt:54px}.rarrow{display:none}}
+

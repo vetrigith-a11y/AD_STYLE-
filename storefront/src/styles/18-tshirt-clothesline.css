@@ -1,0 +1,35 @@
+/* Added 2026-12-08 from the staging build (7 Dec 2026), unchanged. The 17-tshirt-rail-3d.css rules stay for rollback and fallback. */
+/* ===== T-shirts: 3D clothesline (each tee on its own hanger, on a thin wire; the middle one turns to face you) ===== */
+.rackwrap.cl{--clch:560px;--clcap:132px;overflow:hidden;background:radial-gradient(95% 85% at 50% 16%,#fbf9f5,#f1ece5 58%,#e7e1d8);--edge:#ece6dd}
+.cl-stage{position:relative;height:var(--clch);outline:none}
+.cl-stage:focus-visible{outline:2px solid var(--ink);outline-offset:-6px}
+.cl-cv{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:pan-y;opacity:0;transition:opacity .6s var(--ease)}
+.cl.ready .cl-cv{opacity:1}
+.cl-load{position:absolute;left:0;right:0;top:46%;margin:0;text-align:center;font:400 11px var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);transition:opacity .4s}
+.cl.ready .cl-load{opacity:0;visibility:hidden}
+.cl-cap{position:relative;z-index:32;height:var(--clcap);box-sizing:border-box;padding:4px var(--pad) 20px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;column-gap:28px;color:var(--ink)}
+.cl-txt{min-width:0;transition:opacity .32s var(--ease),transform .32s var(--ease)}
+.cl-cap.swap .cl-txt{opacity:0;transform:translateY(8px)}
+.cl-n{margin:0;font:500 11px var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+.cl-t{margin:6px 0 0;font:400 clamp(26px,2.9vw,40px)/1.04 var(--f-display);letter-spacing:-.01em;text-wrap:balance}
+.cl-t em{font-style:italic}
+.cl-p{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;margin:8px 0 0;font:500 13px var(--f-mono)}
+.cl-p b{font-weight:500}.cl-p s{opacity:.5;font-weight:400}.cl-p em{font-style:normal;color:var(--brand);font-size:12px}
+.cl-side{display:grid;justify-items:end;gap:10px;text-align:right}
+.cl-turn{margin:0;font:400 11px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.cl-go{font:500 12px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink);background:none;border:0;border-bottom:1px solid currentColor;padding:6px 0 3px;cursor:pointer}
+.cl-go:hover{color:var(--brand)}
+.cl-dots{display:flex;gap:6px;margin-top:12px}
+.cl-dots i{width:18px;height:2px;background:var(--ink);opacity:.18;transition:opacity .3s,width .3s}
+.cl-dots i.on{opacity:.85;width:30px}
+.cl .rarrow{top:calc(var(--clch)*.5)}
+.rackwrap.cl::before,.rackwrap.cl::after{display:none}
+.cl.at-start .rarrow.prev,.cl.at-end .rarrow.next{opacity:0;pointer-events:none}
+@media(max-width:700px){
+  .rackwrap.cl{--clcap:150px}
+  .cl-cap{grid-template-columns:1fr;text-align:center;justify-items:center;padding-bottom:16px}
+  .cl-side{justify-items:center;text-align:center;gap:6px;margin-top:8px}
+  .cl-p,.cl-dots{justify-content:center}
+  .cl-t{font-size:28px}
+}
+@media(prefers-reduced-motion:reduce){.cl-cv,.cl-txt{transition:none}}

@@ -31,7 +31,7 @@ async function notifyThresholds(product, variant, before, after) {
  */
 export async function changeStock(productId, variantId, delta) {
   const filter = { _id: productId, variants: { $elemMatch: { _id: variantId, ...(delta < 0 ? { stock: { $gte: -delta } } : {}) } } };
-  const product = await Product.findOneAndUpdate(filter, { $inc: { "variants.$.stock": delta } }, { new: true });
+  const product = await Product.findOneAndUpdate(filter, { $inc: { "variants.$.stock": delta } }, { returnDocument: "after" });
   if (!product) {
     const exists = await Product.exists({ _id: productId, "variants._id": variantId });
     if (!exists) throw notFound("Product variant");
