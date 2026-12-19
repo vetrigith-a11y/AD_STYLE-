@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { AlertTriangle, Boxes, CheckCircle2, Copy, Database, Link2, Link2Off, PackageX, Search, ShieldCheck, TrendingDown, WifiOff } from "lucide-react";
+import { Boxes, Copy, Database, Link2, Link2Off, PackageX, Search, ShieldCheck, TrendingDown, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
@@ -11,7 +11,7 @@ import {
 import { StatCard, StatCardSkeleton } from "../components/widgets.jsx";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
-import { date, num } from "../lib/format.js";
+import { num } from "../lib/format.js";
 import { useApi, useSearchFilter, useUrlFilters } from "../lib/hooks.js";
 import { useToast } from "../lib/toast.jsx";
 
@@ -174,11 +174,8 @@ function ProductDetail({ id, threshold, onClose }) {
               <div className="mt-1 flex items-center gap-2"><span className="text-2xl font-semibold text-ink">{num(p.stock)}</span><StockBadge stock={p.stock} threshold={threshold} /></div>
             </div>
             <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/[0.07]">
-              <p className="text-xs text-ink-3">Ledger check (stock in − stock out)</p>
-              <p className="mt-1 text-sm text-ink">{num(data.ledger.inQty)} in − {num(data.ledger.outQty)} out = <b>{num(data.ledger.balance)}</b></p>
-              <p className={cx("mt-1 flex items-center gap-1 text-xs", data.ledger.matchesStock ? "text-[#6fe0ad]" : "text-[#ff9292]")}>
-                {data.ledger.matchesStock ? <><CheckCircle2 className="size-3.5" /> Matches Sigma stock</> : <><AlertTriangle className="size-3.5" /> Does not match Sigma stock</>}
-              </p>
+              <p className="text-xs text-ink-3">Stock source</p>
+              <p className="mt-1 flex items-center gap-1 text-sm text-ink"><ShieldCheck className="size-4 text-[#6fe0ad]" /> Read-only Sigma physical stock</p>
             </div>
           </div>
 
@@ -187,25 +184,6 @@ function ProductDetail({ id, threshold, onClose }) {
             {data.websiteLink ? <> Linked to website product <b className="text-ink-2">{data.websiteLink.name}</b> ({data.websiteLink.sku}).</> : " Not linked to a website product."}
           </div>
 
-          <div>
-            <p className="mb-2 text-sm font-semibold text-ink">Recent stock movements <span className="font-normal text-ink-3">(last {data.movements.length} of {num(data.ledger.lines)})</span></p>
-            {data.movements.length === 0 ? <p className="text-sm text-ink-3">No movements recorded in Sigma.</p> : (
-              <Table minWidth={520}>
-                <thead><tr><Th>Date</Th><Th>Form</Th><Th>Bill no.</Th><Th align="right">In</Th><Th align="right">Out</Th></tr></thead>
-                <tbody>
-                  {data.movements.map((m) => (
-                    <Tr key={m.id}>
-                      <Td className="whitespace-nowrap">{date(m.date)}</Td>
-                      <Td>{m.form}{m.type && m.type !== m.form ? ` / ${m.type}` : ""}</Td>
-                      <Td className="font-mono text-xs">{m.billNo}</Td>
-                      <Td align="right" className={m.inQty ? "text-[#6fe0ad]" : ""}>{m.inQty ? `+${num(m.inQty)}` : "—"}</Td>
-                      <Td align="right" className={m.outQty ? "text-[#ff9292]" : ""}>{m.outQty ? `−${num(m.outQty)}` : "—"}</Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
-          </div>
         </div>
       )}
     </Modal>

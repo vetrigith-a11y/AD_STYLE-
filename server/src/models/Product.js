@@ -73,7 +73,7 @@ const productSchema = new mongoose.Schema({
   type: { type: String, default: "" },
   subcategory: { type: String, default: "" },
   name: { type: String, required: true, trim: true },
-  description: { type: String, required: true },
+  description: { type: String, default: "" },
   price: { type: Number, required: true, min: 0 },
   compareAtPrice: { type: Number, min: 0, default: 0 },
   currency: { type: String, default: "INR" },

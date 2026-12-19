@@ -5,9 +5,13 @@ import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import Order, { ORDER_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES, STATUS_FLOW } from "../models/Order.js";
 import { placeOrder, updateOrderStatus } from "../services/orders.js";
-import { asyncHandler, badRequest, escapeRegex, notFound, pagination, pageResult, parseDate } from "../utils/http.js";
+import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { asyncHandler, badRequest, escapeRegex, HttpError, notFound, pagination, pageResult, parseDate } from "../utils/http.js";
+import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
 const router = Router();
+router.use(requireCommerceSql);
 
 export const addressInput = z.object({
   fullName: z.string().trim().min(2, "Enter the recipient's name.").max(120),
@@ -54,6 +58,27 @@ const listQuery = z.object({
 router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
   const { search, status, paymentStatus, from, to, customer, sort } = req.q;
   const page = pagination(req.query);
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.listAdminOrders({
+      search,
+      status,
+      paymentStatus,
+      from: parseDate(from),
+      to: parseDate(to, true),
+      customer,
+      sort,
+      page: page.page,
+      limit: page.limit,
+    });
+    return res.json({
+      items: result.items,
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+      pages: result.pages,
+      statusCounts: result.statusCounts,
+    });
+  }
   const filter = {};
   if (search) {
     const regex = new RegExp(escapeRegex(search), "i");
@@ -76,12 +101,20 @@ router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
 
 router.get("/:id", asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const order = await customerCommerceSql.getAdminOrder(req.params.id);
+    if (!order) throw notFound("Order");
+    return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+  }
   const order = await Order.findById(req.params.id).lean();
   if (!order) throw notFound("Order");
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));
 
 router.post("/", can("orders:write"), validate(orderInput), asyncHandler(async (req, res) => {
+  if (commerceSqlEnabled()) {
+    throw new HttpError(503, "SQL-backed Admin order creation is blocked until product identity mapping and inventory policy are approved.");
+  }
   const order = await placeOrder(req.body, { source: "admin", by: req.user.name });
   res.status(201).json({ order });
 }));
@@ -95,6 +128,11 @@ router.patch("/:id/status", can("orders:write"), validate(z.object({
   cancelReason: z.string().trim().max(500).optional(),
 })), asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const order = await customerCommerceSql.updateAdminOrderStatus(req.params.id, req.body, req.user.name);
+    if (!order) throw notFound("Order");
+    return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+  }
   const order = await updateOrderStatus(req.params.id, req.body, { by: req.user.name });
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));
@@ -103,6 +141,12 @@ router.patch("/:id/payment", can("orders:write"), validate(z.object({
   status: z.enum(PAYMENT_STATUSES),
   transactionId: z.string().trim().max(120).optional(),
 })), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const order = await customerCommerceSql.updateAdminOrderPayment(req.params.id, req.body, req.user.name);
+    if (!order) throw notFound("Order");
+    return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+  }
   const order = await Order.findById(req.params.id);
   if (!order) throw notFound("Order");
   if (req.body.status === "refunded" && order.payment.status !== "paid") throw badRequest("Only a paid order can be marked as refunded.");
@@ -120,6 +164,12 @@ router.patch("/:id/shipping", can("orders:write"), validate(z.object({
   trackingNumber: z.string().trim().max(80),
   trackingUrl: z.string().trim().url("Enter a full tracking URL (https://…).").max(500).or(z.literal("")),
 })), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const order = await customerCommerceSql.updateAdminOrderShipping(req.params.id, req.body);
+    if (!order) throw notFound("Order");
+    return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+  }
   const order = await Order.findById(req.params.id);
   if (!order) throw notFound("Order");
   if (order.status === "cancelled") throw badRequest("A cancelled order has no shipment.");
@@ -129,6 +179,12 @@ router.patch("/:id/shipping", can("orders:write"), validate(z.object({
 }));
 
 router.patch("/:id/notes", can("orders:write"), validate(z.object({ notes: z.string().trim().max(1000) })), asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const order = await customerCommerceSql.updateAdminOrderNotes(req.params.id, req.body.notes);
+    if (!order) throw notFound("Order");
+    return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+  }
   const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { new: true }).lean();
   if (!order) throw notFound("Order");
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });

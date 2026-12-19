@@ -3,7 +3,7 @@ import { addressSchema } from "./Customer.js";
 
 export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"];
 export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
-export const PAYMENT_METHODS = ["cod", "upi", "card", "netbanking", "wallet"];
+export const PAYMENT_METHODS = ["cod", "upi", "card", "netbanking", "wallet", "razorpay"];
 
 /** Allowed status transitions. Cancellation is only possible before shipping. */
 export const STATUS_FLOW = {
@@ -16,9 +16,10 @@ export const STATUS_FLOW = {
 };
 
 const orderItemSchema = new mongoose.Schema({
-  product: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
+  product: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
   productId: { type: String, required: true },
-  variantId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  sigmaProductId: { type: String, default: "" },
+  variantId: { type: mongoose.Schema.Types.ObjectId },
   name: { type: String, required: true },
   sku: { type: String, required: true },
   image: { type: String, default: "" },
@@ -49,6 +50,8 @@ const orderSchema = new mongoose.Schema({
     method: { type: String, enum: PAYMENT_METHODS, required: true },
     status: { type: String, enum: PAYMENT_STATUSES, default: "pending" },
     transactionId: { type: String, default: "" },
+    provider: { type: String, default: "" },
+    providerOrderId: { type: String },
     paidAt: { type: Date },
   },
   shippingAddress: { type: addressSchema, required: true },
@@ -70,6 +73,8 @@ const orderSchema = new mongoose.Schema({
   cancelReason: { type: String, default: "" },
   // True while this order's quantities are deducted from inventory.
   inventoryCommitted: { type: Boolean, default: false },
+  reservationExpiresAt: { type: Date, default: null, index: true },
+  testMode: { type: Boolean, default: false },
   source: { type: String, enum: ["storefront", "admin"], default: "storefront" },
   notes: { type: String, default: "" },
 }, { timestamps: true, versionKey: false, collection: "orders" });
@@ -77,5 +82,9 @@ const orderSchema = new mongoose.Schema({
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ "customerSnapshot.name": 1 });
 orderSchema.index({ "customerSnapshot.email": 1 });
+orderSchema.index(
+  { "payment.providerOrderId": 1 },
+  { unique: true, partialFilterExpression: { "payment.providerOrderId": { $gt: "" } } },
+);
 
 export default mongoose.models.Order || mongoose.model("Order", orderSchema);

@@ -1,6 +1,9 @@
 name: Temporary Node 22 image validation
 
 on:
+  push:
+    branches:
+      - feature/tailscale-socks5-phase2
   workflow_dispatch:
 
 permissions:

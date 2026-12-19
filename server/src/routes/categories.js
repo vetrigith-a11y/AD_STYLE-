@@ -4,9 +4,11 @@ import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import Category from "../models/Category.js";
 import Product from "../models/Product.js";
-import { asyncHandler, conflict, notFound, slugify } from "../utils/http.js";
+import { asyncHandler, conflict, HttpError, notFound, slugify } from "../utils/http.js";
 
 const router = Router();
+
+router.use((_req, _res, next) => next(new HttpError(503, "MongoDB category APIs are disabled; the SQL category repository is not available.")));
 
 const body = z.object({
   name: z.string().trim().min(2, "Enter the category name.").max(80),

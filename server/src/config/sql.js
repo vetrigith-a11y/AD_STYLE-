@@ -1,4 +1,5 @@
 import { env } from "./env.js"; // loads server/.env
+import { withTailscaleConnector } from "./tailscaleSql.js";
 
 /*
  * Connection settings for the shop's Microsoft SQL Server (Sigma billing database).
@@ -22,7 +23,7 @@ export const sqlEnv = {
 export const sqlConfigured = () => Boolean(sqlEnv.server && sqlEnv.user && sqlEnv.password);
 
 export function sqlConnectionConfig() {
-  return {
+  const config = {
     server: sqlEnv.server,
     port: sqlEnv.port,
     database: sqlEnv.database,
@@ -39,6 +40,7 @@ export function sqlConnectionConfig() {
     connectionTimeout: 15_000,
     requestTimeout: 60_000,
   };
+  return withTailscaleConnector(config, "Sigma");
 }
 
 // Keep the unused import referenced so linters don't drop the .env side effect.

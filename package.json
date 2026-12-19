@@ -15,7 +15,8 @@
     "sigma:validate-ids": "npm run sigma:validate-ids --workspace server",
     "migrate:website-fields": "npm run migrate:website-fields --workspace server --",
     "import:website-products": "npm run import:website-products --workspace server --",
-    "test": "node --test --test-concurrency=1 tests/*.test.js"
+    "commerce:migration-dry-run": "npm run commerce:migration-dry-run --workspace server --",
+    "test": "node --require ./tests/testBootstrap.cjs --test --test-concurrency=1 tests/*.test.js"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

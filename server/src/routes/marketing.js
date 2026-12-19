@@ -6,10 +6,14 @@ import { validate } from "../middleware/validate.js";
 import { Banner, Coupon, Review } from "../models/misc.js";
 import Order from "../models/Order.js";
 import { couponState } from "../services/coupons.js";
-import { asyncHandler, badRequest, conflict, escapeRegex, notFound, pagination, pageResult } from "../utils/http.js";
+import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { asyncHandler, badRequest, conflict, escapeRegex, HttpError, notFound, pagination, pageResult } from "../utils/http.js";
+import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
 /* ================= Coupons ================= */
 export const coupons = Router();
+coupons.use(requireCommerceSql);
 
 const couponBody = z.object({
   code: z.string().trim().min(3, "Use at least 3 characters.").max(32).regex(/^[A-Za-z0-9_-]+$/, "Use letters, numbers, dashes or underscores."),
@@ -34,6 +38,14 @@ const withState = (coupon) => ({ ...coupon, state: couponState(coupon) });
 
 coupons.get("/", asyncHandler(async (req, res) => {
   const page = pagination(req.query);
+  if (commerceSqlEnabled()) {
+    return res.json(await customerCommerceSql.listCoupons({
+      search: typeof req.query.search === "string" ? req.query.search.trim() : "",
+      state: typeof req.query.state === "string" ? req.query.state : "",
+      page: page.page,
+      limit: page.limit,
+    }));
+  }
   const filter = {};
   if (typeof req.query.search === "string" && req.query.search.trim()) filter.code = new RegExp(escapeRegex(req.query.search.trim()), "i");
   const now = new Date();
@@ -53,12 +65,21 @@ coupons.get("/", asyncHandler(async (req, res) => {
 
 coupons.post("/", can("marketing:write"), validate(couponBody), asyncHandler(async (req, res) => {
   const code = req.body.code.toUpperCase();
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.createCoupon({ ...req.body, code });
+    return res.status(201).json(result);
+  }
   if (await Coupon.exists({ code })) throw conflict(`Coupon ${code} already exists.`);
   const coupon = await Coupon.create({ ...req.body, code });
   res.status(201).json({ coupon: withState(coupon.toObject()) });
 }));
 
 coupons.put("/:id", can("marketing:write"), validate(couponBody), asyncHandler(async (req, res) => {
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.updateCoupon(req.params.id, { ...req.body, code: req.body.code.toUpperCase() });
+    if (!result) throw notFound("Coupon");
+    return res.json(result);
+  }
   const coupon = await Coupon.findById(req.params.id);
   if (!coupon) throw notFound("Coupon");
   const code = req.body.code.toUpperCase();
@@ -73,12 +94,21 @@ coupons.put("/:id", can("marketing:write"), validate(couponBody), asyncHandler(a
 }));
 
 coupons.patch("/:id/active", can("marketing:write"), validate(z.object({ active: z.boolean() })), asyncHandler(async (req, res) => {
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.setCouponActive(req.params.id, req.body.active);
+    if (!result) throw notFound("Coupon");
+    return res.json(result);
+  }
   const coupon = await Coupon.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { new: true }).lean();
   if (!coupon) throw notFound("Coupon");
   res.json({ coupon: withState(coupon) });
 }));
 
 coupons.delete("/:id", can("marketing:write"), asyncHandler(async (req, res) => {
+  if (commerceSqlEnabled()) {
+    if (!(await customerCommerceSql.deleteCoupon(req.params.id))) throw notFound("Coupon");
+    return res.json({ ok: true });
+  }
   const coupon = await Coupon.findById(req.params.id);
   if (!coupon) throw notFound("Coupon");
   if (await Order.exists({ couponCode: coupon.code })) throw conflict("Orders have used this coupon, so it is kept for their records. Deactivate it instead.");
@@ -88,6 +118,7 @@ coupons.delete("/:id", can("marketing:write"), asyncHandler(async (req, res) => 
 
 /* ================= Banners ================= */
 export const banners = Router();
+banners.use((_req, _res, next) => next(new HttpError(503, "MongoDB banner storage is disabled; the SQL banner repository is not available.")));
 
 const bannerBody = z.object({
   title: z.string().trim().min(2, "Enter a banner title.").max(120),
@@ -135,6 +166,7 @@ banners.delete("/:id", can("marketing:write"), asyncHandler(async (req, res) => 
 
 /* ================= Reviews ================= */
 export const reviews = Router();
+reviews.use((_req, _res, next) => next(new HttpError(503, "MongoDB review storage is disabled; the SQL review repository is not available.")));
 
 reviews.get("/", validate(z.object({
   status: z.enum(["pending", "approved", "hidden"]).optional(),

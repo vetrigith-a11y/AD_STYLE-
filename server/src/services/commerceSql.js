@@ -1,0 +1,82 @@
+import sql from "mssql";
+
+const BLOCKED_DATABASES = new Set([
+  "AD_STYLE_COMMERCE_TEST",
+  "AD_STYLE_ADMIN_AUTH",
+  "AD_STYLES2026",
+]);
+
+export function commerceSqlEnabled(source = process.env) {
+  return source.COMMERCE_SQL_ENABLED === "YES";
+}
+
+function validPort(value) {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+}
+
+export function commerceSqlConnectionConfig(source = process.env) {
+  if (!commerceSqlEnabled(source)) {
+    throw new Error("Commerce SQL is disabled until its target and credentials are explicitly approved.");
+  }
+
+  const server = String(source.COMMERCE_SQL_SERVER || "").trim();
+  const database = String(source.COMMERCE_SQL_DATABASE || "").trim();
+  const user = String(source.COMMERCE_SQL_USER || "").trim();
+  const password = source.COMMERCE_SQL_PASSWORD || "";
+  const port = source.COMMERCE_SQL_PORT ? validPort(source.COMMERCE_SQL_PORT) : undefined;
+  const instanceName = String(source.COMMERCE_SQL_INSTANCE || "").trim() || undefined;
+
+  if (!server || !database || !user || !password || (!port && !instanceName) || (port && instanceName)) {
+    throw new Error("Commerce SQL requires an explicit server, database, login, password, and either a port or instance.");
+  }
+  if (BLOCKED_DATABASES.has(database.toUpperCase())) {
+    throw new Error(`Commerce SQL refuses the protected database ${database}.`);
+  }
+
+  return {
+    server,
+    port,
+    database,
+    user,
+    password,
+    options: {
+      encrypt: source.COMMERCE_SQL_ENCRYPT === undefined ? true : /^(1|true|yes)$/i.test(source.COMMERCE_SQL_ENCRYPT),
+      trustServerCertificate: /^(1|true|yes)$/i.test(source.COMMERCE_SQL_TRUST_SERVER_CERTIFICATE || ""),
+      instanceName: port ? undefined : instanceName,
+      appName: "AD STYLE commerce repository",
+    },
+    pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
+    connectionTimeout: 15_000,
+    requestTimeout: 30_000,
+  };
+}
+
+let poolPromise;
+
+export async function getCommercePool() {
+  const config = commerceSqlConnectionConfig();
+  if (!poolPromise) {
+    const pool = new sql.ConnectionPool(config);
+    pool.on("error", (error) => {
+      console.error("Commerce SQL pool error.", {
+        code: error?.code || "sql_error",
+        number: Number.isInteger(error?.number) ? error.number : undefined,
+      });
+    });
+    poolPromise = pool.connect().catch((error) => {
+      poolPromise = undefined;
+      throw error;
+    });
+  }
+  return poolPromise;
+}
+
+export async function closeCommercePool() {
+  if (!poolPromise) return;
+  const pool = await poolPromise.catch(() => null);
+  poolPromise = undefined;
+  if (pool) await pool.close();
+}
+
+export { sql };

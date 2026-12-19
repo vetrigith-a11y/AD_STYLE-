@@ -2,23 +2,26 @@
  * Product list for the ad-styles-website (read-only).
  *
  * Rules:
- *  - Only products with websiteVisible: true are included (hidden by default; the admin approves each).
- *  - Stock comes ONLY from the linked Sigma product (sigma_product_links -> Master_Inventory_Product.Stock),
- *    read live. MongoDB stock (variants, websiteSizes[].stock) is never used as a replacement.
- *    No link, or Sigma unreachable -> availability "unknown" (enquire on WhatsApp, not purchasable).
- *  - A product whose linked Sigma product is inactive (Status = 0) is not shown.
+ *  - Only PUBLISHED products are included: websiteVisible: true AND linked to one original Sigma product
+ *    (sigma_product_links.sigmaId = Master_Inventory_Product.ID; each Sigma ID backs at most one product).
+ *  - Stock comes ONLY from that Sigma product, read live on every request: the query reads just
+ *    Master_Inventory_Product.ID and .Stock (stockByIds). Nothing from Sigma is stored in MongoDB, and
+ *    MongoDB stock (variants, websiteSizes[].stock) is never used as a replacement.
+ *  - A linked ID that Sigma no longer has is not shown. Sigma unreachable -> products are shown with
+ *    availability "unknown" (enquire on WhatsApp, not purchasable).
  *  - Prices are sent only when priceConfirmed is true; otherwise price is null and the site shows
  *    "Ask for price on WhatsApp".
  *  - Never sent: Sigma IDs, exact stock counts (except "only N left" at or below the low-stock
  *    threshold), cost, rack, branch, company, MongoDB variants or any credentials.
- * Nothing here writes to MongoDB or to Sigma.
+ * Products come from SQL Server (AD_STYLE_WEBSITE, see services/webDb.js); each carries its exact Sigma ID.
+ * Nothing here writes to the website database or to Sigma.
  */
-import { getSettings } from "../models/misc.js";
-import Product from "../models/Product.js";
-import SigmaProductLink from "../models/SigmaProductLink.js";
-import { isSigmaUnavailable, productsByIds } from "./sigma.js";
+import { listVisibleProducts } from "./webDb.js";
+import { isSigmaUnavailable, stockByIds } from "./sigma.js";
+import { createHash } from "node:crypto";
 
 const ASK_PRICE = "Ask for price on WhatsApp";
+const DEFAULT_SIGMA_LOW_STOCK_THRESHOLD = 5;
 
 function availability(stock, threshold) {
   if (stock <= 0) return { status: "out_of_stock", label: "Out of stock", inStock: false, quantity: 0 };
@@ -29,30 +32,42 @@ const UNKNOWN = { status: "unknown", label: "Ask in store for stock", inStock: n
 
 const cleanUrl = (value) => (typeof value === "string" ? value.trim() : "");
 
+function publicImageSrc(product, src) {
+  const value = cleanUrl(src);
+  if (!value) return "";
+  if (!/^\/assets\/products\//.test(value)) return value;
+  const hash = createHash("sha256").update(value).digest("hex").slice(0, 16);
+  return `/api/public/website/images/${encodeURIComponent(product.id)}/${hash}`;
+}
+
 /** Colours with their photos; falls back to the single `images` set when no colours are stored. */
 function coloursOf(product) {
   const colours = (product.colors || []).map((col) => ({
     name: col.name,
     hex: col.hex,
-    rack: col.rackImage || "",
-    images: (col.images || []).filter((img) => cleanUrl(img.src)).map((img) => ({ label: img.label || "", src: cleanUrl(img.src), fit: Boolean(img.fit) })),
+    rack: publicImageSrc(product, col.rackImage || ""),
+    images: (col.images || []).filter((img) => cleanUrl(img.src)).map((img) => ({ label: img.label || "", src: publicImageSrc(product, img.src), fit: Boolean(img.fit) })),
   }));
   if (colours.length) return colours;
   const set = product.images || {};
   const images = [set.card, set.detail, ...(set.gallery || [])].map(cleanUrl).filter(Boolean)
     .filter((src, i, all) => all.indexOf(src) === i)
-    .map((src, i) => ({ label: i === 0 ? "Front" : "Detail", src, fit: false }));
+    .map((src, i) => ({ label: i === 0 ? "Front" : "Detail", src: publicImageSrc(product, src), fit: false }));
   return [{ name: product.colour || "", hex: "#cccccc", rack: "", images }];
 }
 
-function toWebsiteItem(product, sigmaRow, { threshold, stockLive }) {
+function toWebsiteItem(product, sigmaRow, { threshold }) {
   const confirmed = product.priceConfirmed === true && Number(product.price) > 0;
   const avail = sigmaRow ? availability(Number(sigmaRow.stock), threshold) : UNKNOWN;
   const sizes = (product.websiteSizes || []).map((s) => s.size).filter(Boolean);
   const images = product.images || {};
+  const publicCode = product.id || "";
+  const publicModelUrl = product.model3d?.validated && cleanUrl(product.model3d.glbUrl)
+    ? `/api/public/website/models/${encodeURIComponent(product.id)}.glb`
+    : null;
   return {
     id: product.id,
-    code: product.sku,
+    code: publicCode,
     category: product.websiteCategory,
     kind: product.kind || "",
     type: product.type || "",
@@ -67,8 +82,13 @@ function toWebsiteItem(product, sigmaRow, { threshold, stockLive }) {
     details: (product.details || []).map((d) => ({ label: d.label, value: d.value })),
     sizes: sizes.length ? sizes : (product.sizes || []),
     colours: coloursOf(product),
-    images: { card: cleanUrl(images.card), gallery: (images.gallery || []).map(cleanUrl).filter(Boolean), railCutout: cleanUrl(images.railCutout), detail: cleanUrl(images.detail) },
-    model3d: product.model3d?.validated && cleanUrl(product.model3d.glbUrl) ? { glbUrl: cleanUrl(product.model3d.glbUrl), kind: product.model3d.kind } : null,
+    images: {
+      card: publicImageSrc(product, images.card),
+      gallery: (images.gallery || []).map((src) => publicImageSrc(product, src)).filter(Boolean),
+      railCutout: publicImageSrc(product, images.railCutout),
+      detail: publicImageSrc(product, images.detail),
+    },
+    model3d: publicModelUrl ? { glbUrl: publicModelUrl, kind: product.model3d.kind } : null,
     featuredOnRail: Boolean(product.featuredOnRail),
     railOrder: Number(product.railOrder) || 0,
     priceConfirmed: confirmed,
@@ -76,23 +96,20 @@ function toWebsiteItem(product, sigmaRow, { threshold, stockLive }) {
     mrp: confirmed && Number(product.compareAtPrice) > Number(product.price) ? Number(product.compareAtPrice) : null,
     priceLabel: confirmed ? null : ASK_PRICE,
     availability: avail,
-    stockSource: sigmaRow ? "sigma-live" : stockLive ? "not-linked" : "sigma-unavailable",
+    stockSource: sigmaRow ? "sigma-live" : "sigma-unavailable",
     purchasable: confirmed && avail.inStock === true,
   };
 }
 
 /**
- * Visible products with live Sigma stock.
- * `lookup` is the Sigma read (default: productsByIds); tests pass a stand-in so cases such as an inactive
- * Sigma product can be checked without changing Sigma.
+ * Published products with live Sigma stock.
+ * `lookup` is the Sigma read (default: stockByIds, returns [{ id, stock }]); tests pass a stand-in so cases
+ * such as an ID missing from Sigma can be checked without changing Sigma.
  */
-export async function websiteCatalog({ lookup = productsByIds } = {}) {
-  const settings = await getSettings();
-  const threshold = settings.sigmaLowStockThreshold ?? 5;
-  const products = await Product.find({ websiteVisible: true, websiteCategory: { $exists: true, $ne: null } })
-    .sort({ websiteCategory: 1, railOrder: 1, name: 1 }).lean();
-  const links = products.length ? await SigmaProductLink.find({ websiteProduct: { $in: products.map((p) => p._id) } }).lean() : [];
-  const linkOf = new Map(links.map((l) => [String(l.websiteProduct), l.sigmaId]));
+export async function websiteCatalog({ lookup = stockByIds } = {}) {
+  const products = await listVisibleProducts();
+  const linkOf = new Map(products.map((p) => [p._id, p.sigmaId]));
+  const links = products.filter((p) => p.sigmaId).map((p) => ({ sigmaId: p.sigmaId }));
 
   let rows = new Map();
   let stockLive = true;
@@ -107,15 +124,16 @@ export async function websiteCatalog({ lookup = productsByIds } = {}) {
 
   const items = [];
   for (const product of products) {
-    const sigmaId = linkOf.get(String(product._id));
-    const row = sigmaId ? rows.get(sigmaId) : undefined;
-    if (row && !row.status) continue; // inactive in Sigma: never shown
-    items.push(toWebsiteItem(product, row, { threshold, stockLive }));
+    const sigmaId = linkOf.get(product._id);
+    if (!sigmaId) continue; // not linked to an original Sigma product: not published
+    const row = rows.get(sigmaId);
+    if (stockLive && !row) continue; // Sigma no longer has this ID: never shown
+    items.push(toWebsiteItem(product, row, { threshold: DEFAULT_SIGMA_LOW_STOCK_THRESHOLD }));
   }
   return {
     generatedAt: new Date().toISOString(),
     stockLive,
-    store: { name: settings.storeName || "AD STYLE", whatsapp: settings.whatsapp || "", phone: settings.phone || "" },
+    store: { name: "AD STYLE", whatsapp: "", phone: "" },
     total: items.length,
     products: items,
   };

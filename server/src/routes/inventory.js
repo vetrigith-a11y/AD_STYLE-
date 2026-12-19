@@ -6,9 +6,13 @@ import { validate } from "../middleware/validate.js";
 import { StockMovement } from "../models/misc.js";
 import Product from "../models/Product.js";
 import { adjustStock } from "../services/inventory.js";
+import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import { asyncHandler, escapeRegex, notFound, pagination, pageResult } from "../utils/http.js";
+import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
 const router = Router();
+router.use(requireCommerceSql);
 
 export const variantRows = (match) => [
   { $match: { inventoryTracked: true, ...match } },
@@ -42,6 +46,7 @@ export const variantRows = (match) => [
 ];
 
 router.get("/summary", asyncHandler(async (_req, res) => {
+  if (commerceSqlEnabled()) return res.json(await customerCommerceSql.listInventorySummary());
   const [rows] = await Product.aggregate([
     { $facet: {
       variants: [...variantRows({}), { $group: { _id: "$state", n: { $sum: 1 }, units: { $sum: "$stock" } } }],
@@ -70,6 +75,17 @@ const listQuery = z.object({
 router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
   const { search, category, stock, sort } = req.q;
   const page = pagination(req.query, 25);
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.listInventory({
+      search,
+      category,
+      stock,
+      sort,
+      page: page.page,
+      limit: page.limit,
+    });
+    return res.json(result);
+  }
   const match = {};
   if (category) match.category = category;
   const pipeline = variantRows(match);
@@ -86,12 +102,20 @@ router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
 }));
 
 router.post("/adjust", can("inventory:write"), validate(z.object({
-  productId: z.string().refine(mongoose.isValidObjectId, "Invalid product."),
-  variantId: z.string().refine(mongoose.isValidObjectId, "Invalid variant."),
+  productId: z.string().refine((value) => mongoose.isValidObjectId(value) || (commerceSqlEnabled() && /^\d+$/.test(value) && Number(value) > 0), "Invalid product."),
+  variantId: z.string().refine((value) => mongoose.isValidObjectId(value) || (commerceSqlEnabled() && /^\d+$/.test(value) && Number(value) > 0), "Invalid variant."),
   mode: z.enum(["add", "remove", "set"]),
   quantity: z.number().int("Use a whole number.").min(0).max(1_000_000),
   reason: z.string().trim().min(3, "Give a reason for this adjustment (e.g. restock, damaged, recount).").max(300),
 }).refine((body) => body.mode === "set" || body.quantity > 0, { path: ["quantity"], message: "Enter a quantity above 0." })), asyncHandler(async (req, res) => {
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.adjustInventory({
+      ...req.body,
+      by: req.user.name,
+      idempotencyKey: req.get("Idempotency-Key") || undefined,
+    });
+    return res.json({ variantId: result.variant._id, before: result.before, after: result.after });
+  }
   const result = await adjustStock({ ...req.body, by: req.user.name });
   res.json({ variantId: result.variant._id, before: result.before, after: result.after });
 }));
@@ -105,6 +129,17 @@ const historyQuery = z.object({
 router.get("/history", validate(historyQuery, "query"), asyncHandler(async (req, res) => {
   const { product, type, search } = req.q;
   const page = pagination(req.query, 25);
+  if (commerceSqlEnabled()) {
+    if (product && !mongoose.isValidObjectId(product) && !(/^\d+$/.test(product) && Number(product) > 0)) throw notFound("Product");
+    const result = await customerCommerceSql.listInventoryHistory({
+      product,
+      type,
+      search,
+      page: page.page,
+      limit: page.limit,
+    });
+    return res.json(result);
+  }
   const filter = {};
   if (product) {
     if (!mongoose.isValidObjectId(product)) throw notFound("Product");

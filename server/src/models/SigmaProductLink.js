@@ -11,6 +11,6 @@ const sigmaProductLinkSchema = new mongoose.Schema({
   linkedBy: { type: String, default: "" },
 }, { timestamps: true, versionKey: false, collection: "sigma_product_links" });
 
-sigmaProductLinkSchema.index({ sigmaId: 1 });
+sigmaProductLinkSchema.index({ sigmaId: 1 }, { unique: true, name: "sigmaId_unique" });
 
 export default mongoose.models.SigmaProductLink || mongoose.model("SigmaProductLink", sigmaProductLinkSchema);

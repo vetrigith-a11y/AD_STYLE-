@@ -1,5 +1,6 @@
 import sql from "mssql";
 import { sqlConfigured, sqlConnectionConfig, sqlEnv } from "../config/sql.js";
+import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.js";
 
 /*
  * Read-only access to the Sigma billing database (AD_STYLES2026).
@@ -34,7 +35,25 @@ export function assertReadOnlySql(text) {
 
 let poolPromise = null;
 
+function assertTestSqlTarget() {
+  if (!isTestRuntime()) return;
+  const validPort = Number.isInteger(sqlEnv.port) && sqlEnv.port > 0 && sqlEnv.port <= 65535;
+  if (
+    process.env.SIGMA_SQL_INTEGRATION !== "1"
+    || process.env.SIGMA_SQL_DISPOSABLE !== "YES"
+    || sqlEnv.server !== "127.0.0.1"
+    || sqlEnv.database !== "AD_STYLES2026_TEST"
+    || !validPort
+    || sqlEnv.instanceName
+  ) {
+    const error = new Error("Sigma SQL integration is disabled unless it targets the approved loopback test database.");
+    error.code = "SQL_TEST_TARGET_REFUSED";
+    throw error;
+  }
+}
+
 export function getPool() {
+  assertTestSqlTarget();
   if (!sqlConfigured()) {
     const error = new Error("SQL Server is not configured. Set SQL_SERVER, SQL_USER and SQL_PASSWORD in server/.env.");
     error.code = "SQL_NOT_CONFIGURED";
@@ -43,10 +62,20 @@ export function getPool() {
   if (!poolPromise) {
     const pool = new sql.ConnectionPool(sqlConnectionConfig());
     pool.on("error", (error) => console.error("SQL Server pool error:", error.message));
-    poolPromise = pool.connect().catch((error) => {
-      poolPromise = null; // allow a retry on the next call
-      throw error;
-    });
+    poolPromise = pool.connect()
+      .then(async (connected) => {
+        try {
+          await assertTestSqlIdentity(connected, "AD_STYLES2026_TEST");
+          return connected;
+        } catch (error) {
+          await connected.close().catch(() => {});
+          throw error;
+        }
+      })
+      .catch((error) => {
+        poolPromise = null; // allow a retry on the next call
+        throw error;
+      });
   }
   return poolPromise;
 }

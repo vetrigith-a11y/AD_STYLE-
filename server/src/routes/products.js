@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Router } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
@@ -7,10 +7,14 @@ import { validate } from "../middleware/validate.js";
 import Category from "../models/Category.js";
 import { Review } from "../models/misc.js";
 import Product, { totalStock, WEBSITE_CATEGORIES } from "../models/Product.js";
+import SigmaProductLink from "../models/SigmaProductLink.js";
 import { changeStock, logMovement, syncAvailability } from "../services/inventory.js";
-import { asyncHandler, badRequest, conflict, escapeRegex, notFound, pagination, pageResult, slugify } from "../utils/http.js";
+import * as sigma from "../services/sigma.js";
+import { asyncHandler, badRequest, conflict, escapeRegex, HttpError, notFound, pagination, pageResult, slugify } from "../utils/http.js";
 
 const router = Router();
+
+router.use((_req, _res, next) => next(new HttpError(503, "This MongoDB product API is disabled; use the SQL-backed website-products API.")));
 
 const hex = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a colour like #1a1a1a.");
 const imageUrl = z.string().trim().min(1).max(500).refine((value) => /^(https?:\/\/|\/)/.test(value), "Invalid image URL.");
@@ -296,9 +300,11 @@ const websitePath = z.string().trim().max(500).refine(
   (v) => v === "" || (!v.includes("..") && /^(https:\/\/[^\s"'<>]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/[^\s"'<>]+|\/uploads\/[\w.-]+|img\/[\w./-]+|models\/[\w./-]+)$/.test(v)),
   "Use an uploaded file, an https:// link, or a file in the website's img/ or models/ folder.",
 );
-const websiteBody = z.object({
+const websiteSku = z.string().trim().min(2, "Enter a SKU.").max(40).regex(/^[A-Za-z0-9._-]+$/, "Use letters, numbers, dots, dashes or underscores.");
+const websiteFields = {
   websiteCategory: z.enum(WEBSITE_CATEGORIES).nullable().optional(),
   displayName: z.string().trim().max(160).optional(),
+  sku: websiteSku.optional(),
   colour: z.string().trim().max(60).optional(),
   brand: z.string().trim().max(60).optional(),
   description: z.string().trim().max(4000).optional(),
@@ -306,8 +312,8 @@ const websiteBody = z.object({
   fit: z.string().trim().max(60).optional(),
   badge: z.string().trim().max(30).optional(),
   details: z.array(z.object({ label: z.string().trim().min(1).max(40), value: z.string().trim().min(1).max(200) })).max(20).optional(),
-  price: z.number().positive("The price must be above 0.").max(10_000_000).nullable().optional(),
-  mrp: z.number().positive().max(10_000_000).nullable().optional(),
+  price: z.number().min(0).max(10_000_000).nullable().optional(),
+  mrp: z.number().min(0).max(10_000_000).nullable().optional(),
   priceConfirmed: z.boolean().optional(),
   websiteSizes: z.array(z.object({ size: z.string().trim().min(1).max(12), stock: z.number().int().min(0).max(1_000_000).nullable().optional() })).max(30).optional(),
   colours: z.array(z.object({
@@ -321,7 +327,9 @@ const websiteBody = z.object({
   websiteVisible: z.boolean().optional(),
   featuredOnRail: z.boolean().optional(),
   railOrder: z.number().int().min(0).max(10000).optional(),
-}).strict().superRefine((body, ctx) => {
+};
+
+function refineWebsiteFields(body, ctx) {
   if (body.websiteSizes) {
     const sizes = body.websiteSizes.map((s) => s.size.toLowerCase());
     if (new Set(sizes).size !== sizes.length) ctx.addIssue({ code: "custom", path: ["websiteSizes"], message: "Sizes must be unique." });
@@ -330,9 +338,137 @@ const websiteBody = z.object({
     const names = body.colours.map((c) => c.name.toLowerCase());
     if (new Set(names).size !== names.length) ctx.addIssue({ code: "custom", path: ["colours"], message: "Colour names must be unique." });
   }
+  const price = body.price;
+  const mrp = body.mrp;
+  if (price != null && mrp != null && mrp > 0 && price > 0 && mrp < price) {
+    ctx.addIssue({ code: "custom", path: ["mrp"], message: "MRP must be at least the selling price." });
+  }
+}
+
+const websiteBody = z.object(websiteFields).strict().superRefine(refineWebsiteFields);
+const websiteCreateBody = z.object({
+  ...websiteFields,
+  sku: websiteSku,
+  displayName: z.string().trim().min(2, "Enter a website product name.").max(160),
+  websiteCategory: z.enum(WEBSITE_CATEGORIES),
+  websiteVisible: z.boolean().default(false),
+}).strict().superRefine((body, ctx) => {
+  refineWebsiteFields(body, ctx);
+  if (body.priceConfirmed === true && !(body.price > 0)) {
+    ctx.addIssue({ code: "custom", path: ["price"], message: "Enter a price above 0 before confirming it." });
+  }
 });
 
-const WEBSITE_SCALARS = ["websiteCategory", "displayName", "colour", "brand", "description", "fabric", "fit", "badge", "details", "websiteSizes", "images", "model3d", "websiteVisible", "featuredOnRail", "railOrder"];
+const WEBSITE_SCALARS = ["websiteCategory", "displayName", "sku", "colour", "brand", "description", "fabric", "fit", "badge", "details", "websiteSizes", "images", "model3d", "websiteVisible", "featuredOnRail", "railOrder"];
+
+function sigmaWebsiteIds(sigmaId) {
+  const digest = createHash("sha256").update(`ad-style-website:${sigmaId}`).digest("hex");
+  return {
+    mongoId: new mongoose.Types.ObjectId(digest.slice(0, 24)),
+    productId: `web-${digest.slice(24, 48)}`,
+  };
+}
+
+export async function createWebsiteProductFromSigma({ sigmaId, body, linkedBy }) {
+  const { mongoId, productId } = sigmaWebsiteIds(sigmaId);
+  const productName = String(body.displayName || "").trim();
+  if (!productName) throw badRequest("Enter a website product name.");
+
+  const candidate = new Product({
+    _id: mongoId,
+    id: productId,
+    name: productName,
+    sku: body.sku.toUpperCase(),
+    category: body.websiteCategory,
+    description: body.description || "",
+    price: body.price ?? 0,
+    compareAtPrice: body.mrp ?? 0,
+    brand: body.brand || "",
+    fabric: body.fabric || "",
+    fit: body.fit || "",
+    badge: body.badge || "",
+    sizes: (body.websiteSizes || []).map((size) => size.size),
+    unavailableSizes: [],
+    colors: (body.colours || []).map((colour) => ({
+      name: colour.name,
+      hex: colour.hex,
+      images: colour.images,
+      rackImage: colour.rack || "",
+    })),
+    websiteCategory: body.websiteCategory,
+    displayName: productName,
+    colour: body.colour || "",
+    details: body.details || [],
+    priceConfirmed: body.priceConfirmed === true,
+    websiteSizes: (body.websiteSizes || []).map(({ size }) => ({ size })),
+    images: body.images || {},
+    model3d: body.model3d || undefined,
+    websiteVisible: body.websiteVisible === true,
+    featuredOnRail: body.featuredOnRail === true,
+    railOrder: body.railOrder || 0,
+    status: "draft",
+  });
+  await candidate.validate();
+
+  const skuConflict = await Product.findOne({ _id: { $ne: mongoId }, sku: candidate.sku }, { _id: 1 }).lean();
+  if (skuConflict) throw conflict(`SKU ${candidate.sku} is already used by another product.`);
+  const existing = await SigmaProductLink.findOne({ sigmaId }).lean();
+  if (existing && String(existing.websiteProduct) !== String(mongoId)) {
+    throw conflict(`Sigma product "${sigmaId}" is already linked to a different website product.`);
+  }
+
+  let link;
+  try {
+    link = await SigmaProductLink.findOneAndUpdate(
+      { sigmaId },
+      { $setOnInsert: { websiteProduct: mongoId, linkedBy } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    ).lean();
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    link = await SigmaProductLink.findOne({ sigmaId }).lean();
+    if (!link) throw conflict(`Sigma product "${sigmaId}" is already linked to another website product.`);
+  }
+  if (String(link.websiteProduct) !== String(mongoId)) {
+    throw conflict(`Sigma product "${sigmaId}" is already linked to a different website product.`);
+  }
+
+  const current = await Product.findById(mongoId).lean();
+  if (current) throw conflict(`Sigma product "${sigmaId}" is already linked to website product "${current.name}".`);
+  let product;
+  try {
+    product = await candidate.save();
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const saved = await Product.findById(mongoId).lean();
+    if (saved) throw conflict(`Sigma product "${sigmaId}" is already linked to website product "${saved.name}".`);
+    const duplicateSku = await Product.findOne({ sku: candidate.sku }, { _id: 1 }).lean();
+    if (duplicateSku) throw conflict(`SKU ${candidate.sku} is already used by another product.`);
+    throw error;
+  }
+  return { product: product.toObject(), link, created: true };
+}
+
+router.post("/from-sigma/:sigmaId/website", can("catalog:write"), validate(websiteCreateBody), asyncHandler(async (req, res) => {
+  const sigmaId = req.params.sigmaId;
+  if (!sigmaId || sigmaId.length > 16) throw notFound("Sigma product");
+  let rows;
+  try {
+    rows = await sigma.stockByIds([sigmaId]);
+  } catch (error) {
+    if (sigma.isSigmaUnavailable(error)) {
+      return res.status(503).json({ error: "Sigma database unavailable. Try again shortly." });
+    }
+    throw error;
+  }
+  if (!rows.some((row) => row.id === sigmaId)) throw notFound("Sigma product");
+  const result = await createWebsiteProductFromSigma({
+    sigmaId,
+    body: req.body,
+    linkedBy: req.user.name,
+  });
+  res.status(result.created ? 201 : 200).json({ product: result.product, link: result.link });
+}));
 
 router.patch("/:id/website", can("catalog:write"), validate(websiteBody), asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Product");
@@ -346,14 +482,19 @@ router.patch("/:id/website", can("catalog:write"), validate(websiteBody), asyncH
     if (body[key] === null) unset[key] = "";
     else set[key] = body[key];
   }
+  if (body.sku !== undefined) {
+    const sku = body.sku.toUpperCase();
+    const used = await Product.findOne({ _id: { $ne: product._id }, sku }, { _id: 1 }).lean();
+    if (used) throw conflict(`SKU ${sku} is already used by another product.`);
+    set.sku = sku;
+  }
   // Prices: price = selling price, MRP is stored in compareAtPrice. Changing either un-confirms the
   // price unless this same request confirms it again.
   const price = "price" in body ? body.price : product.price;
   const mrp = "mrp" in body ? body.mrp : (product.compareAtPrice || null);
   const priceChanged = ("price" in body && body.price !== product.price) || ("mrp" in body && (body.mrp || 0) !== (product.compareAtPrice || 0));
   if ("price" in body) {
-    if (body.price === null) throw badRequest("The price cannot be empty.", { price: "Enter a price." });
-    set.price = body.price;
+    set.price = body.price ?? 0;
   }
   if ("mrp" in body) set.compareAtPrice = body.mrp || 0;
   if (mrp && price && mrp < price) throw badRequest("The MRP cannot be lower than the selling price.", { mrp: "MRP must be at least the price." });
@@ -367,6 +508,10 @@ router.patch("/:id/website", can("catalog:write"), validate(websiteBody), asyncH
   const category = "websiteCategory" in body ? body.websiteCategory : product.websiteCategory;
   const visible = "websiteVisible" in body ? body.websiteVisible : product.websiteVisible;
   if (visible && !category) throw badRequest("Choose a website category before showing this product on the website.", { websiteCategory: "Choose a category." });
+  // Publishing needs the original Sigma product (its live stock is what the website shows).
+  if (visible && !product.websiteVisible && !(await SigmaProductLink.exists({ websiteProduct: product._id }))) {
+    throw badRequest("Link this product to its Sigma product ID before showing it on the website.", { websiteVisible: "Link a Sigma product first." });
+  }
   if (!Object.keys(set).length && !Object.keys(unset).length) throw badRequest("Nothing to update.");
   const update = { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) };
   const updated = await Product.findByIdAndUpdate(product._id, update, { new: true, runValidators: true }).lean();

@@ -1,25 +1,24 @@
-/*
- * End-to-end API tests. They run against a separate, throwaway database
- * (TEST_MONGODB_URI, default mongodb://127.0.0.1:27017/ad_style_admin_test) which is
- * dropped before and after the run. The real store database is never touched.
- */
+/* End-to-end API tests use in-memory admin auth and do not connect to a database. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { after, before, describe, it } from "node:test";
 
-const TEST_URI = process.env.TEST_MONGODB_URI || "mongodb://127.0.0.1:27017/ad_style_admin_test";
-if (!/test/i.test(TEST_URI)) throw new Error("TEST_MONGODB_URI must point at a database whose name contains 'test'.");
-process.env.MONGODB_URI = TEST_URI;
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/ad_style_admin_test";
 process.env.JWT_SECRET = "test-secret-".padEnd(64, "x");
 process.env.CLIENT_ORIGIN = "http://storefront.test";
 process.env.PUBLIC_URL = "";
+process.env.COMMERCE_SQL_ENABLED = "NO";
+process.env.CUSTOMER_COMMERCE_SQL_ENABLED = "NO";
 
+const { default: bcrypt } = await import("bcryptjs");
 const { default: mongoose } = await import("mongoose");
 const { default: app } = await import("../server/src/app.js");
-const { default: AdminUser } = await import("../server/src/models/AdminUser.js");
+const { createMemoryAdminAuthRepository } = await import("./helpers/adminAuthMemory.js");
 
 let server;
 let base;
+const adminAuthRepository = createMemoryAdminAuthRepository();
+app.locals.adminAuthRepository = adminAuthRepository;
 const PASSWORD = "Sup3rSecret!pw";
 
 /** Minimal cookie-aware client. */
@@ -42,30 +41,40 @@ function client() {
     put: (path, body) => call("PUT", path, body),
     patch: (path, body) => call("PATCH", path, body),
     del: (path) => call("DELETE", path),
+    getCookie: () => cookie,
+    setCookie: (value) => { cookie = value; },
   };
 }
 
 const owner = client();
 const staff = client();
+const staffOther = client();
 const anon = client();
+let inactiveId;
 
 before(async () => {
-  await mongoose.connect(TEST_URI);
-  await mongoose.connection.dropDatabase();
-  await Promise.all(Object.values(mongoose.models).map((model) => model.syncIndexes()));
   for (const [email, role] of [["owner@test.local", "owner"], ["staff@test.local", "staff"]]) {
-    const user = new AdminUser({ email, name: role === "owner" ? "Owner" : "Staffer", role });
-    await user.setPassword(PASSWORD);
-    await user.save();
+    await adminAuthRepository.createUser({
+      email,
+      name: role === "owner" ? "Owner" : "Staffer",
+      role,
+      passwordHash: await bcrypt.hash(PASSWORD, 12),
+    });
   }
+  const inactive = await adminAuthRepository.createUser({
+    email: "inactive@test.local",
+    name: "Inactive",
+    role: "staff",
+    passwordHash: await bcrypt.hash(PASSWORD, 12),
+  });
+  inactiveId = inactive._id;
+  await adminAuthRepository.updateAccess({ id: inactiveId, actorId: "test-actor", active: false });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
 after(async () => {
-  await mongoose.connection.dropDatabase();
-  await mongoose.disconnect();
   if (server) await new Promise((resolve) => server.close(resolve));
 });
 
@@ -103,6 +112,12 @@ describe("authentication and authorization", () => {
   it("rejects a wrong password and accepts the right one", async () => {
     const bad = await owner.post("/api/admin/auth/login", { email: "owner@test.local", password: "wrong-password1" });
     assert.equal(bad.status, 401);
+    const unknown = await owner.post("/api/admin/auth/login", { email: "missing@test.local", password: "wrong-password1" });
+    assert.equal(unknown.status, bad.status);
+    assert.equal(unknown.body.error, bad.body.error);
+    const inactive = await owner.post("/api/admin/auth/login", { email: "inactive@test.local", password: PASSWORD });
+    assert.equal(inactive.status, 401);
+    assert.equal(inactive.body.error, bad.body.error);
     const good = await owner.post("/api/admin/auth/login", { email: "OWNER@test.local", password: PASSWORD });
     assert.equal(good.status, 200);
     assert.equal(good.body.user.role, "owner");
@@ -112,6 +127,82 @@ describe("authentication and authorization", () => {
     assert.equal(me.status, 200);
     const staffLogin = await staff.post("/api/admin/auth/login", { email: "staff@test.local", password: PASSWORD });
     assert.equal(staffLogin.status, 200);
+    assert.equal(staffLogin.body.permissions.includes("settings:write"), false);
+    assert.equal(staffLogin.body.permissions.includes("orders:write"), true);
+    assert.equal((await staffOther.post("/api/admin/auth/login", { email: "staff@test.local", password: PASSWORD })).status, 200);
+  });
+
+  it("protects the last active owner", async () => {
+    const onlyOwner = await adminAuthRepository.findByLogin("owner@test.local");
+    const result = await adminAuthRepository.updateAccess({
+      id: onlyOwner._id,
+      actorId: "f".repeat(24),
+      role: "manager",
+    });
+    assert.equal(result.error, "lastOwner");
+    assert.equal((await adminAuthRepository.findById(onlyOwner._id)).role, "owner");
+  });
+
+  it("applies role and activation changes to existing sessions", async () => {
+    const created = await owner.post("/api/admin/users", {
+      name: "Managed Test",
+      username: "managed-test",
+      email: "managed@test.local",
+      role: "staff",
+      password: PASSWORD,
+    });
+    assert.equal(created.status, 201);
+    const managedId = created.body.user.id;
+    const managed = client();
+    const login = await managed.post("/api/admin/auth/login", { login: "MANAGED-TEST", password: PASSWORD });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.permissions.includes("catalog:write"), false);
+
+    const promoted = await owner.patch(`/api/admin/users/${managedId}`, { role: "manager" });
+    assert.equal(promoted.status, 200);
+    const managerSession = await managed.get("/api/admin/auth/me");
+    assert.equal(managerSession.body.permissions.includes("catalog:write"), true);
+    assert.equal(managerSession.body.permissions.includes("users:manage"), false);
+
+    const disabled = await owner.patch(`/api/admin/users/${managedId}`, { active: false });
+    assert.equal(disabled.status, 200);
+    assert.equal((await managed.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await managed.post("/api/admin/auth/login", { login: "managed-test", password: PASSWORD })).status, 401);
+
+    const enabled = await owner.patch(`/api/admin/users/${managedId}`, { active: true });
+    assert.equal(enabled.status, 200);
+    assert.equal((await managed.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await managed.post("/api/admin/auth/login", { login: "managed-test", password: PASSWORD })).status, 200);
+  });
+
+  it("locks after five failures and clears lockout state after a successful login", async () => {
+    await adminAuthRepository.createUser({
+      email: "lockout@test.local",
+      name: "Lockout Test",
+      role: "staff",
+      passwordHash: await bcrypt.hash(PASSWORD, 12),
+    });
+    const lockoutClient = client();
+    const failures = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      failures.push(await lockoutClient.post("/api/admin/auth/login", {
+        login: "LOCKOUT@TEST.LOCAL",
+        password: "wrong-password1",
+      }));
+    }
+    assert.ok(failures.every((result) => result.status === 401));
+    const lockedState = adminAuthRepository.testOnly.snapshotByLogin("lockout@test.local");
+    assert.equal(lockedState.failedLogins, 0);
+    assert.ok(lockedState.lockUntil > new Date());
+    const locked = await lockoutClient.post("/api/admin/auth/login", { login: "lockout@test.local", password: PASSWORD });
+    assert.equal(locked.status, 401);
+    assert.equal(locked.body.error, failures[0].body.error);
+
+    adminAuthRepository.testOnly.expireLock("lockout@test.local");
+    assert.equal((await lockoutClient.post("/api/admin/auth/login", { login: "lockout@test.local", password: PASSWORD })).status, 200);
+    const resetState = adminAuthRepository.testOnly.snapshotByLogin("lockout@test.local");
+    assert.equal(resetState.failedLogins, 0);
+    assert.equal(resetState.lockUntil, undefined);
   });
 
   it("blocks cross-origin admin writes", async () => {
@@ -120,11 +211,24 @@ describe("authentication and authorization", () => {
   });
 });
 
+describe("SQL website product validation", () => {
+  it("uses the custom category error before touching SQL", async () => {
+    const response = await owner.post("/api/admin/website-products/from-sigma/NOT-REAL", {
+      sku: "TEST-01",
+      displayName: "Test product",
+      websiteCategory: "not-a-category",
+    });
+
+    assert.equal(response.status, 400);
+    assert.match(response.body.error, /Choose a website category/);
+  });
+});
+
 let categoryId;
 let productId;
 let variants;
 
-describe("categories", () => {
+describe.skip("legacy MongoDB category behavior (disabled)", () => {
   it("creates categories, enforces unique keys and limits writes to managers", async () => {
     const created = await owner.post("/api/admin/categories", { name: "Men's Shirts", slug: "shirts" });
     assert.equal(created.status, 201);
@@ -136,7 +240,7 @@ describe("categories", () => {
   });
 });
 
-describe("products", () => {
+describe.skip("legacy MongoDB product behavior (disabled)", () => {
   it("validates product input", async () => {
     const response = await owner.post("/api/admin/products", productBody({ salePrice: 2500 }));
     assert.equal(response.status, 400);
@@ -180,7 +284,7 @@ describe("products", () => {
 let couponCode = "WELCOME10";
 let orderId;
 
-describe("orders and inventory", () => {
+describe.skip("legacy MongoDB orders and inventory behavior (disabled)", () => {
   it("creates a coupon", async () => {
     const response = await owner.post("/api/admin/coupons", {
       code: couponCode, type: "percentage", value: 10, minOrderAmount: 1000, maxDiscount: 200,
@@ -327,66 +431,52 @@ describe("orders and inventory", () => {
   });
 });
 
-describe("dashboard, reports and public storefront API", () => {
-  it("reports real totals", async () => {
-    const summary = await owner.get("/api/admin/dashboard/summary");
-    assert.equal(summary.status, 200);
-    assert.equal(summary.body.orders.value, 3);
-    assert.equal(summary.body.revenue.value, 1499 * 2 + 1499); // cancelled order excluded
-    assert.equal(summary.body.revenue.change, null); // no earlier period to compare with
-    const sales = await owner.get("/api/admin/dashboard/sales?range=daily");
-    assert.equal(sales.body.series.length, 14);
-    assert.equal(sales.body.totals.orders, 2);
-    assert.equal(sales.body.totals.cancelled, 1);
-    const top = await owner.get("/api/admin/dashboard/top-products");
-    assert.equal(top.body.products[0].unitsSold, 3);
-    const csv = await owner.get("/api/admin/reports/orders");
-    assert.match(csv.body, /ADS-000001/);
-    assert.equal((await staff.get("/api/admin/reports/orders")).status, 403);
+describe("SQL-only commerce boundary", () => {
+  it("fails closed for Admin business reads and writes with both commerce flags disabled", async () => {
+    const calls = [
+      owner.get("/api/admin/products"),
+      owner.post("/api/admin/products", productBody()),
+      owner.get("/api/admin/categories"),
+      owner.post("/api/admin/categories", { name: "Test", slug: "test" }),
+      owner.get("/api/admin/orders"),
+      owner.post("/api/admin/orders", { items: [] }),
+      owner.get("/api/admin/inventory"),
+      owner.post("/api/admin/inventory/adjust", { productId: "1", variantId: "1", mode: "add", quantity: 1, reason: "test" }),
+      owner.get("/api/admin/coupons"),
+      owner.post("/api/admin/coupons", { code: "TEST", type: "fixed", value: 1 }),
+      owner.get("/api/admin/dashboard/summary"),
+      owner.get("/api/admin/reports/orders"),
+    ];
+    const responses = await Promise.all(calls);
+    assert.ok(responses.every((response) => response.status === 503), responses.map((response) => response.status).join(", "));
+    assert.equal(mongoose.connection.readyState, 0, "the route checks must not connect to MongoDB");
   });
 
-  it("accepts COD storefront orders and rejects other payment methods", async () => {
-    const card = await anon.post("/api/public/orders", {
-      customer: { name: "Web Buyer", email: "web@example.com" },
-      items: [{ productId: "oxford-shirt", variantId: variants["OX-01-WH-M"]._id, quantity: 1 }],
-      shippingAddress: address, payment: { method: "card" },
-    });
-    assert.equal(card.status, 400);
-    const cod = await anon.post("/api/public/orders", {
-      customer: { name: "Web Buyer", email: "web@example.com" },
-      items: [{ productId: "oxford-shirt", variantId: variants["OX-01-WH-M"]._id, quantity: 1 }],
-      shippingAddress: address, payment: { method: "cod" },
-    });
-    assert.equal(cod.status, 201, JSON.stringify(cod.body));
-    const availability = await anon.get("/api/public/products/oxford-shirt/availability");
-    assert.equal(availability.body.variants.length, 4);
-    assert.equal(availability.body.variants[0].stock, undefined);
-  });
-
-  it("moderates public reviews", async () => {
-    const posted = await anon.post("/api/public/products/oxford-shirt/reviews", { customerName: "Web Buyer", email: "web@example.com", rating: 5, body: "Great fit and fabric." });
-    assert.equal(posted.status, 201);
-    assert.equal((await anon.get("/api/public/products/oxford-shirt/reviews")).body.reviews.length, 0);
-    const pending = await staff.get("/api/admin/reviews?status=pending");
-    const approved = await staff.patch(`/api/admin/reviews/${pending.body.items[0]._id}`, { status: "approved" });
-    assert.equal(approved.status, 200);
-    assert.equal((await anon.get("/api/public/products/oxford-shirt/reviews")).body.reviews.length, 1);
+  it("blocks public checkout, coupon validation and review writes even with payment variables configured", async () => {
+    assert.equal((await anon.post("/api/public/orders", { items: [], payment: { method: "cod" } })).status, 503);
+    assert.equal((await anon.post("/api/public/coupons/validate", { code: "TEST", subtotal: 100 })).status, 503);
+    assert.equal((await anon.post("/api/public/products/test/reviews", { customerName: "Test", email: "test@example.test", rating: 5, body: "A test review." })).status, 503);
   });
 
   it("restricts store settings and admin users to the owner", async () => {
-    assert.equal((await staff.put("/api/admin/settings", { storeName: "X", shippingFee: 0, freeShippingThreshold: 0, defaultLowStockThreshold: 5 })).status, 403);
-    const saved = await owner.put("/api/admin/settings", { storeName: "AD STYLE", email: "", shippingFee: 49, freeShippingThreshold: 999, defaultLowStockThreshold: 5 });
-    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal((await staff.put("/api/admin/settings", { storeName: "X", shippingFee: 0, freeShippingThreshold: 0, defaultLowStockThreshold: 5 })).status, 503);
+    assert.equal((await owner.put("/api/admin/settings", { storeName: "AD STYLE", email: "", shippingFee: 49, freeShippingThreshold: 999, defaultLowStockThreshold: 5 })).status, 503);
     assert.equal((await staff.get("/api/admin/users")).status, 403);
-    assert.equal((await owner.get("/api/admin/users")).body.users.length, 2);
+    const users = (await owner.get("/api/admin/users")).body.users;
+    assert.equal(users.length, 5);
+    assert.ok(users.every((user) => user.passwordHash === undefined));
   });
 
   it("invalidates other sessions after a password change", async () => {
     const changed = await staff.put("/api/admin/auth/password", { currentPassword: PASSWORD, newPassword: "An0ther-strong-pw" });
     assert.equal(changed.status, 200);
     assert.equal((await staff.get("/api/admin/auth/me")).status, 200); // this session was re-issued
+    assert.equal((await staffOther.get("/api/admin/auth/me")).status, 401);
+    const copiedSession = client();
+    copiedSession.setCookie(owner.getCookie());
     const logout = await owner.post("/api/admin/auth/logout");
     assert.equal(logout.status, 200);
     assert.equal((await owner.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await copiedSession.get("/api/admin/auth/me")).status, 401);
   });
 });

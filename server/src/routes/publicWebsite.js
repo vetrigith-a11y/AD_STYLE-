@@ -7,7 +7,13 @@
  */
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
+import { z } from "zod";
+import { validate } from "../middleware/validate.js";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { websiteCatalog } from "../services/websiteCatalog.js";
+import { isWebDbUnavailable, listVisibleProducts } from "../services/webDb.js";
+import { fileOfWebPath } from "../services/websiteFiles.js";
 
 const router = Router();
 
@@ -20,6 +26,10 @@ router.use(rateLimit({
 }));
 
 const fail = (res, error, next) => {
+  if (isWebDbUnavailable(error)) {
+    console.error(`Website catalogue: website database unavailable (${error.code || error.name}).`);
+    return res.status(503).json({ error: "The product list is temporarily unavailable." });
+  }
   if (error?.name === "RequestError" || error?.name === "TransactionError") {
     console.error(`Website catalogue query failed: ${error.message}`);
     return res.status(500).json({ error: "The product list could not be loaded." });
@@ -27,10 +37,81 @@ const fail = (res, error, next) => {
   return next(error);
 };
 
-router.get("/products", async (_req, res, next) => {
+router.get("/images/:websiteId/:hash", async (req, res, next) => {
   try {
-    res.set("Cache-Control", "no-store");
-    res.json(await websiteCatalog());
+    const product = (await listVisibleProducts()).find((item) => item.id === req.params.websiteId);
+    if (!product) return res.sendStatus(404);
+    const sources = [
+      product.images?.card,
+      product.images?.detail,
+      product.images?.railCutout,
+      ...(product.images?.gallery || []),
+      ...(product.colors || []).flatMap((colour) => [
+        colour.rackImage,
+        ...(colour.images || []).map((image) => image.src),
+      ]),
+    ].filter((src) => /^\/assets\/products\//.test(String(src || "")));
+    const source = sources.find((src) => createHash("sha256").update(src).digest("hex").slice(0, 16) === req.params.hash);
+    if (!source) return res.sendStatus(404);
+    const webpSource = source.replace(/\.(jpg|jpeg|png)$/i, ".webp");
+    const webpAbsolute = fileOfWebPath(webpSource);
+    const absolute = webpAbsolute && existsSync(webpAbsolute) ? webpAbsolute : fileOfWebPath(source);
+    if (!absolute) return res.sendStatus(404);
+    res.set("Cache-Control", "public, max-age=3600");
+    return res.sendFile(absolute, (error) => {
+      if (error) next(error);
+    });
+  } catch (error) {
+    fail(res, error, next);
+  }
+});
+
+router.get("/models/:websiteId.glb", async (req, res, next) => {
+  try {
+    const websiteId = String(req.params.websiteId || "").slice(0, 80);
+    if (!/^web-[A-Za-z0-9]+$/.test(websiteId)) return res.sendStatus(404);
+    const product = (await listVisibleProducts()).find((item) => item.id === websiteId);
+    const modelUrl = product?.model3d?.validated ? product.model3d.glbUrl : "";
+    const absolute = fileOfWebPath(modelUrl);
+    if (!absolute) return res.sendStatus(404);
+    res.set("Cache-Control", "public, max-age=3600");
+    res.set("X-Content-Type-Options", "nosniff");
+    return res.type("model/gltf-binary").sendFile(absolute, (error) => {
+      if (error) next(error);
+    });
+  } catch (error) {
+    fail(res, error, next);
+  }
+});
+
+const productsQuery = z.object({
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+  limit: z.coerce.number().int().min(1).max(1000).default(1000),
+  category: z.string().trim().max(20).optional().default(""),
+  search: z.string().trim().max(100).optional().default(""),
+}).passthrough();
+
+router.get("/products", validate(productsQuery, "query"), async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
+    const catalog = await websiteCatalog();
+    const category = req.q.category.toLowerCase();
+    const term = req.q.search.toLowerCase();
+    let products = catalog.products.filter((product) =>
+      (!category || product.category === category)
+      && (!term || [product.id, product.code, product.name, product.brand, product.category].some((value) =>
+        String(value || "").toLowerCase().includes(term))));
+    const total = products.length;
+    const start = (req.q.page - 1) * req.q.limit;
+    products = products.slice(start, start + req.q.limit);
+    res.json({
+      ...catalog,
+      products,
+      total,
+      page: req.q.page,
+      limit: req.q.limit,
+      pages: Math.max(1, Math.ceil(total / req.q.limit)),
+    });
   } catch (error) {
     fail(res, error, next);
   }
@@ -38,12 +119,12 @@ router.get("/products", async (_req, res, next) => {
 
 router.get("/catalog.js", async (_req, res, next) => {
   try {
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
     const data = await websiteCatalog();
     // JSON.stringify output is valid JS; escape "<" so no value can close the script context.
     const LS = String.fromCharCode(0x2028);
     const PS = String.fromCharCode(0x2029);
     const body = JSON.stringify(data).replace(/</g, "\\u003c").split(LS).join("\\u2028").split(PS).join("\\u2029");
-    res.set("Cache-Control", "no-store");
     res.type("application/javascript").send(`window.ADS_CATALOG=${body};\n`);
   } catch (error) {
     fail(res, error, next);

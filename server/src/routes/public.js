@@ -1,17 +1,12 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import mongoose from "mongoose";
 import { z } from "zod";
 import { validate } from "../middleware/validate.js";
-import Category from "../models/Category.js";
-import { Banner, getSettings, Notification, Review } from "../models/misc.js";
-import Product from "../models/Product.js";
-import { evaluateCoupon } from "../services/coupons.js";
-import { placeOrder } from "../services/orders.js";
-import { asyncHandler, notFound } from "../utils/http.js";
-import { orderInput } from "./orders.js";
-import publicCatalogRouter from "./publicCatalog.js";
+import { asyncHandler, HttpError } from "../utils/http.js";
 import publicWebsiteRouter from "./publicWebsite.js";
+import customerStorefrontRouter from "./customerStorefront.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { requireCustomerCommerceSql } from "../middleware/requireCommerceSql.js";
 
 /*
  * Read-mostly endpoints for the customer-facing storefront (CORS-enabled for CLIENT_ORIGIN).
@@ -19,10 +14,16 @@ import publicWebsiteRouter from "./publicWebsite.js";
  */
 const router = Router();
 
-// Live Sigma catalogue (published products only, read-only).
-router.use("/catalog", publicCatalogRouter);
+router.use("/catalog", (_req, _res, next) => next(new HttpError(503, "The legacy Sigma/Mongo catalogue is disabled; use the SQL website catalogue.")));
 // ad-styles-website products (websiteVisible only, live Sigma stock, read-only).
 router.use("/website", publicWebsiteRouter);
+router.use("/customer", customerStorefrontRouter);
+router.use("/store", requireCustomerCommerceSql);
+router.use("/banners", requireCustomerCommerceSql);
+router.use("/categories", requireCustomerCommerceSql);
+router.use("/products", requireCustomerCommerceSql);
+router.use("/coupons", requireCustomerCommerceSql);
+router.use("/orders", requireCustomerCommerceSql);
 
 const writeLimiter = (limit, windowMinutes) => rateLimit({
   windowMs: windowMinutes * 60 * 1000,
@@ -33,42 +34,26 @@ const writeLimiter = (limit, windowMinutes) => rateLimit({
 });
 
 router.get("/store", asyncHandler(async (_req, res) => {
-  const settings = await getSettings();
+  const settings = await customerCommerceSql.getStoreSettings();
   const { storeName, tagline, logo, email, phone, whatsapp, address, shippingFee, freeShippingThreshold } = settings;
   res.json({ store: { storeName, tagline, logo, email, phone, whatsapp, address, shippingFee, freeShippingThreshold } });
 }));
 
 router.get("/banners", asyncHandler(async (_req, res) => {
-  const banners = await Banner.find({ active: true }, { title: 1, description: 1, image: 1, buttonText: 1, link: 1, sortOrder: 1 }).sort({ sortOrder: 1 }).lean();
-  res.json({ banners });
+  throw new HttpError(503, "SQL banner reads are not implemented yet.");
 }));
 
 router.get("/categories", asyncHandler(async (_req, res) => {
-  const categories = await Category.find({ active: true }, { name: 1, slug: 1, description: 1, image: 1, sortOrder: 1 }).sort({ sortOrder: 1, name: 1 }).lean();
-  res.json({ categories });
+  throw new HttpError(503, "SQL category reads are not implemented yet.");
 }));
 
 /** Live per-variant availability for a product page (no exact counts are exposed). */
 router.get("/products/:id/availability", asyncHandler(async (req, res) => {
-  const product = await Product.findOne({ id: req.params.id, status: { $ne: "draft" } }, { inventoryTracked: 1, variants: 1, lowStockThreshold: 1 }).lean();
-  if (!product) throw notFound("Product");
-  res.json({
-    tracked: Boolean(product.inventoryTracked),
-    variants: (product.variants || []).map((variant) => ({
-      variantId: variant._id,
-      colorName: variant.colorName,
-      size: variant.size,
-      available: variant.stock > 0,
-      lowStock: variant.stock > 0 && variant.stock <= (product.lowStockThreshold ?? 5),
-    })),
-  });
+  throw new HttpError(503, "SQL product availability is not implemented yet.");
 }));
 
 router.get("/products/:id/reviews", asyncHandler(async (req, res) => {
-  const product = await Product.findOne({ id: req.params.id }, { _id: 1 }).lean();
-  if (!product) throw notFound("Product");
-  const reviews = await Review.find({ product: product._id, status: "approved" }, { customerName: 1, rating: 1, title: 1, body: 1, reply: 1, createdAt: 1 }).sort({ createdAt: -1 }).limit(50).lean();
-  res.json({ reviews });
+  throw new HttpError(503, "SQL review reads are not implemented yet.");
 }));
 
 router.post("/products/:id/reviews", writeLimiter(5, 60), validate(z.object({
@@ -78,33 +63,23 @@ router.post("/products/:id/reviews", writeLimiter(5, 60), validate(z.object({
   title: z.string().trim().max(120).default(""),
   body: z.string().trim().min(10, "Write at least 10 characters.").max(2000),
 })), asyncHandler(async (req, res) => {
-  const product = await Product.findOne({ id: req.params.id, status: { $ne: "draft" } }, { _id: 1, name: 1 }).lean();
-  if (!product) throw notFound("Product");
-  await Review.create({ ...req.body, product: product._id, status: "pending" });
-  await Notification.create({ type: "review", title: "New review", message: `${req.body.customerName} rated ${product.name} ${req.body.rating}/5.`, link: "/reviews?status=pending" });
-  res.status(201).json({ ok: true, message: "Thanks! Your review will appear once approved." });
+  throw new HttpError(503, "SQL review submission is not implemented yet.");
 }));
 
 router.post("/coupons/validate", writeLimiter(30, 15), validate(z.object({
   code: z.string().trim().min(1).max(32),
   subtotal: z.number().min(0).max(10_000_000),
 })), asyncHandler(async (req, res) => {
-  const { coupon, discount } = await evaluateCoupon(req.body.code, req.body.subtotal);
-  res.json({ code: coupon.code, type: coupon.type, value: coupon.value, discount });
+  const coupon = await customerCommerceSql.validateCoupon(req.body.code, req.body.subtotal);
+  res.json(coupon);
 }));
 
 /**
  * Storefront checkout. Only cash on delivery is accepted here: online payment methods need a
  * payment gateway (none is configured), and an unpaid "paid" claim from a browser cannot be trusted.
  */
-router.post("/orders", writeLimiter(10, 60), validate(orderInput.extend({
-  payment: z.object({ method: z.literal("cod", { errorMap: () => ({ message: "Only cash on delivery is available." }) }) }),
-})), asyncHandler(async (req, res) => {
-  for (const item of req.body.items) {
-    if (!mongoose.isValidObjectId(item.variantId)) throw notFound("Product variant");
-  }
-  const order = await placeOrder({ ...req.body, payment: { method: "cod", status: "pending" } }, { source: "storefront", by: "Customer" });
-  res.status(201).json({ order: { orderNumber: order.orderNumber, total: order.total, status: order.status } });
-}));
+router.post("/orders", writeLimiter(10, 60), (_req, res) => {
+  return res.status(503).json({ error: "SQL cash-on-delivery order creation is not implemented yet." });
+});
 
 export default router;

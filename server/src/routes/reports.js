@@ -5,10 +5,14 @@ import Customer from "../models/Customer.js";
 import { StockMovement } from "../models/misc.js";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
-import { asyncHandler, parseDate } from "../utils/http.js";
+import { asyncHandler, HttpError, parseDate } from "../utils/http.js";
 import { variantRows } from "./inventory.js";
+import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
 const router = Router();
+router.use(requireCommerceSql);
 
 /** RFC 4180 CSV with formula-injection protection for spreadsheet apps. */
 function toCsv(headers, rows) {
@@ -137,6 +141,78 @@ const REPORTS = {
 
 const query = z.object({ from: z.string().optional(), to: z.string().optional(), format: z.enum(["csv", "json"]).default("csv") }).passthrough();
 
+async function sqlCustomerReportRows(range) {
+  const projection = { name: 1, email: 1, phone: 1, status: 1, createdAt: 1 };
+  const cursor = Customer.find(range, projection).sort({ createdAt: -1 }).lean().cursor({ batchSize: 100 });
+  const rows = [];
+  let batch = [];
+  const flush = async () => {
+    if (!batch.length) return;
+    const summaries = await customerCommerceSql.customerBusinessSummaries(batch.map((customer) => String(customer._id)));
+    const summaryById = new Map(summaries.map((summary) => [summary.customerId, summary]));
+    for (const customer of batch) {
+      const summary = summaryById.get(String(customer._id).toLowerCase());
+      rows.push({
+        ...customer,
+        ordersCount: summary?.ordersCount || 0,
+        totalSpent: summary?.totalSpent || 0,
+        lastOrderAt: summary?.lastOrderAt || null,
+      });
+    }
+    batch = [];
+  };
+  try {
+    for await (const customer of cursor) {
+      batch.push(customer);
+      if (batch.length === 100) await flush();
+    }
+    await flush();
+  } finally {
+    await cursor.close();
+  }
+  return rows;
+}
+
+async function sqlReportRows(type, reportRange, from, to) {
+  if (type === "sales") {
+    return customerCommerceSql.salesDailyReport({
+      from,
+      to,
+      timeZone: process.env.STORE_TIMEZONE || "Asia/Kolkata",
+    });
+  }
+  if (type === "products") return customerCommerceSql.productPerformance({ from, to });
+  if (type === "customers") return sqlCustomerReportRows(reportRange);
+  if (type === "orders") {
+    const rows = [];
+    for (let page = 1; ; page += 1) {
+      const result = await customerCommerceSql.listAdminOrders({ from, to, page, limit: 100 });
+      rows.push(...result.items);
+      if (page >= result.pages) break;
+    }
+    return rows;
+  }
+  if (type === "inventory") {
+    const rows = [];
+    for (let page = 1; ; page += 1) {
+      const result = await customerCommerceSql.listInventory({ sort: "name", page, limit: 100 });
+      rows.push(...result.items);
+      if (page >= result.pages) break;
+    }
+    return rows;
+  }
+  if (type === "stock-movements") {
+    const rows = [];
+    for (let page = 1; ; page += 1) {
+      const result = await customerCommerceSql.listInventoryHistory({ from, to, page, limit: 100 });
+      rows.push(...result.items);
+      if (page >= result.pages) break;
+    }
+    return rows;
+  }
+  throw new HttpError(503, `The ${type} SQL report is not implemented.`);
+}
+
 router.get("/", (_req, res) => {
   res.json({ reports: Object.entries(REPORTS).map(([key, report]) => ({ key, title: report.title })) });
 });
@@ -147,7 +223,9 @@ router.get("/:type", validate(query, "query"), asyncHandler(async (req, res) => 
   const from = parseDate(req.q.from);
   const to = parseDate(req.q.to, true);
   const range = from || to ? { createdAt: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {};
-  const rows = await report.rows(range);
+  const rows = commerceSqlEnabled()
+    ? await sqlReportRows(req.params.type, range, from, to)
+    : await report.rows(range);
   if (req.q.format === "json") {
     return res.json({ title: report.title, columns: report.headers.map((header) => header.label), rows: rows.slice(0, 500).map((row) => report.headers.map((header) => header.value(row))), total: rows.length });
   }
