@@ -99,7 +99,7 @@ export const Setting = mongoose.models.Setting || mongoose.model("Setting", sett
 
 /** The store settings document (created once if missing). Reading never writes: timestamps are off for this call. */
 export async function getSettings() {
-  return Setting.findOneAndUpdate({ key: "store" }, { $setOnInsert: { key: "store" } }, { upsert: true, new: true, timestamps: false });
+  return Setting.findOneAndUpdate({ key: "store" }, { $setOnInsert: { key: "store" } }, { upsert: true, returnDocument: "after", timestamps: false });
 }
 
 /* ---------- Counters (order numbers) ---------- */
@@ -107,6 +107,6 @@ const counterSchema = new mongoose.Schema({ _id: String, seq: { type: Number, de
 export const Counter = mongoose.models.Counter || mongoose.model("Counter", counterSchema);
 
 export async function nextSequence(name) {
-  const counter = await Counter.findOneAndUpdate({ _id: name }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+  const counter = await Counter.findOneAndUpdate({ _id: name }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: "after" });
   return counter.seq;
 }

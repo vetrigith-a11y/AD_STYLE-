@@ -185,7 +185,7 @@ router.patch("/:id/notes", can("orders:write"), validate(z.object({ notes: z.str
     if (!order) throw notFound("Order");
     return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
   }
-  const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { new: true }).lean();
+  const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { returnDocument: "after" }).lean();
   if (!order) throw notFound("Order");
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));
