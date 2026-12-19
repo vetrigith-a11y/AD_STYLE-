@@ -1,0 +1,52 @@
+name: Temporary Node 22 image validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the isolated Phase 2 branch
+        env:
+          TARGET_REF: refs/heads/feature/tailscale-socks5-phase2
+        run: |
+          if [ "$GITHUB_REF" != "$TARGET_REF" ]; then
+            echo "This validation may only run on $TARGET_REF."
+            exit 1
+          fi
+
+      - name: Check out source without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build backend image with server directory as context
+        run: docker build --pull --tag ad-style-server:node22-validation ./server
+
+      - name: Verify Node, Tailscale binaries, and required files
+        run: |
+          set -eu
+          docker run --rm --entrypoint /bin/sh ad-style-server:node22-validation -ec '
+            node --version
+            node -e "if (Number(process.versions.node.split(\".\")[0]) !== 22) process.exit(1)"
+            test -x /usr/sbin/tailscaled
+            test -x /usr/bin/tailscale
+            dpkg-query -W -f="\${Status}\n" tailscale | grep -Fx "install ok installed"
+            /usr/bin/tailscale version
+            test -f /app/package.json
+            test -f /app/package-lock.json
+            test -f /app/src/start.js
+            test -f /app/src/index.js
+            test -f /app/src/app.js
+          '
+
+      - name: Verify the configured image startup command
+        run: |
+          set -eu
+          command="$(docker image inspect ad-style-server:node22-validation --format '{{json .Config.Cmd}}')"
+          echo "Image command: $command"
+          test "$command" = '["node","src/start.js"]'
