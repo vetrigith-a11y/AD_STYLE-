@@ -1,0 +1,44 @@
+import { heroState } from './hero.js';
+import { $, reduce } from './core/utils.js';
+import { STORE } from '../data/store.js';
+
+/* ---------- scroll: progress, nav highlight, reveals ---------- */
+var navLinks=[],NAVT=null,tick=false;
+function navMeasure(){var y=window.scrollY;NAVT.tops=navLinks.map(function(n){return n.el.getBoundingClientRect().top+y});NAVT.heroBottom=$('hero').getBoundingClientRect().bottom+y}
+export function onScroll(){
+  if(tick)return;tick=true;
+  requestAnimationFrame(function(){
+    tick=false;
+    var vh=window.innerHeight,y=window.scrollY;
+    if(!NAVT.tops)navMeasure();
+    if(y<NAVT.heroBottom+vh&&heroState.read)heroState.read();
+    var logo=!!(heroState.done||NAVT.heroBottom-y<vh*.6);
+    if(logo!==NAVT.logo){NAVT.logo=logo;document.body.classList.toggle('logo-in',logo)}
+    var act=-1;for(var i=0;i<NAVT.tops.length;i++)if(NAVT.tops[i]-y<vh*.45)act=i;
+    if(act!==NAVT.act){NAVT.act=act;navLinks.forEach(function(n,k){n.a.setAttribute('aria-current',String(k===act&&n.a.dataset.go!=='hero'))})}
+  });
+}
+export function initNav(){
+/* A category with no published products: hide its section and its menu link. */
+['shirts','tshirts','pants','jeans','shoes'].forEach(function(k){if(!STORE[k].length){var el=$('sec-'+k);if(el)el.hidden=true}});
+navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
+  .filter(function(n){if(n.el&&!n.el.hidden)return true;(n.a.closest('li')||n.a).hidden=true;return false});
+NAVT=window.__navT={tops:null,act:-2,logo:null};
+if(window.ResizeObserver)new ResizeObserver(function(){NAVT.tops=null;onScroll()}).observe(document.body);
+window.addEventListener('resize',function(){NAVT.tops=null});
+window.addEventListener('scroll',onScroll,{passive:true});window.addEventListener('resize',onScroll);
+document.querySelectorAll('[data-go]').forEach(function(a){
+  a.addEventListener('click',function(e){
+    e.preventDefault();
+    $('nav').classList.remove('open');$('burger').setAttribute('aria-expanded','false');
+    var id=a.dataset.go;
+    if(id==='hero'){window.scrollTo({top:0,behavior:reduce?'auto':'smooth'});return}
+    var el=$(id);if(el)window.scrollTo({top:Math.max(0,el.getBoundingClientRect().top+window.scrollY-(parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)||62)),behavior:reduce?'auto':'smooth'});
+  });
+});
+$('burger').onclick=function(){var o=$('nav').classList.toggle('open');this.setAttribute('aria-expanded',String(o))};
+var io=new IntersectionObserver(function(en){
+  en.forEach(function(x){if(x.isIntersecting){x.target.classList.add('in');io.unobserve(x.target)}});
+},{threshold:.1,rootMargin:'0px 0px -6% 0px'});
+document.querySelectorAll('.rv,.band.open').forEach(function(el){io.observe(el)});
+}

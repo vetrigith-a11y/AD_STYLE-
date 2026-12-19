@@ -73,7 +73,7 @@ coupons.put("/:id", can("marketing:write"), validate(couponBody), asyncHandler(a
 }));
 
 coupons.patch("/:id/active", can("marketing:write"), validate(z.object({ active: z.boolean() })), asyncHandler(async (req, res) => {
-  const coupon = await Coupon.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { new: true }).lean();
+  const coupon = await Coupon.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { returnDocument: "after" }).lean();
   if (!coupon) throw notFound("Coupon");
   res.json({ coupon: withState(coupon) });
 }));
@@ -116,13 +116,13 @@ banners.put("/order", can("marketing:write"), validate(z.object({ ids: z.array(z
 }));
 
 banners.put("/:id", can("marketing:write"), validate(bannerBody), asyncHandler(async (req, res) => {
-  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true, runValidators: true }).lean();
+  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: req.body }, { returnDocument: "after", runValidators: true }).lean();
   if (!banner) throw notFound("Banner");
   res.json({ banner });
 }));
 
 banners.patch("/:id/active", can("marketing:write"), validate(z.object({ active: z.boolean() })), asyncHandler(async (req, res) => {
-  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { new: true }).lean();
+  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { returnDocument: "after" }).lean();
   if (!banner) throw notFound("Banner");
   res.json({ banner });
 }));
@@ -172,7 +172,7 @@ reviews.patch("/:id", can("reviews:write"), validate(z.object({
   status: z.enum(["pending", "approved", "hidden"]).optional(),
   reply: z.string().trim().max(1000).optional(),
 })), asyncHandler(async (req, res) => {
-  const review = await Review.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }).lean();
+  const review = await Review.findByIdAndUpdate(req.params.id, { $set: req.body }, { returnDocument: "after" }).lean();
   if (!review) throw notFound("Review");
   res.json({ review });
 }));

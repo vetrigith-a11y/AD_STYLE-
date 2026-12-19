@@ -420,7 +420,7 @@ export async function createWebsiteProductFromSigma({ sigmaId, body, linkedBy })
     link = await SigmaProductLink.findOneAndUpdate(
       { sigmaId },
       { $setOnInsert: { websiteProduct: mongoId, linkedBy } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
   } catch (error) {
     if (error?.code !== 11000) throw error;
@@ -512,18 +512,18 @@ router.patch("/:id/website", can("catalog:write"), validate(websiteBody), asyncH
   }
   if (!Object.keys(set).length && !Object.keys(unset).length) throw badRequest("Nothing to update.");
   const update = { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) };
-  const updated = await Product.findByIdAndUpdate(product._id, update, { new: true, runValidators: true }).lean();
+  const updated = await Product.findByIdAndUpdate(product._id, update, { returnDocument: "after", runValidators: true }).lean();
   res.json({ product: updated });
 }));
 
 router.patch("/:id/status", can("catalog:write"), validate(z.object({ status: z.enum(["published", "draft"]) })), asyncHandler(async (req, res) => {
-  const product = await Product.findByIdAndUpdate(req.params.id, { $set: { status: req.body.status } }, { new: true }).lean();
+  const product = await Product.findByIdAndUpdate(req.params.id, { $set: { status: req.body.status } }, { returnDocument: "after" }).lean();
   if (!product) throw notFound("Product");
   res.json({ product: summary(product) });
 }));
 
 router.patch("/:id/flags", can("catalog:write"), validate(z.object({ featured: z.boolean().optional(), newArrival: z.boolean().optional() })), asyncHandler(async (req, res) => {
-  const product = await Product.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }).lean();
+  const product = await Product.findByIdAndUpdate(req.params.id, { $set: req.body }, { returnDocument: "after" }).lean();
   if (!product) throw notFound("Product");
   res.json({ product: summary(product) });
 }));

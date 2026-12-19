@@ -7,6 +7,7 @@ import mongoose from "mongoose";
 import { env } from "./config/env.js";
 import { can, requireAuth } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
+import { adminAuthRepository } from "./services/adminAuthRepository.js";
 import authRouter from "./routes/auth.js";
 import categoriesRouter from "./routes/categories.js";
 import customersRouter from "./routes/customers.js";
@@ -23,6 +24,10 @@ import uploadsRouter from "./routes/uploads.js";
 import websiteProductsRouter from "./routes/websiteProducts.js";
 
 const app = express();
+app.locals.adminAuthRepository = adminAuthRepository;
+app.locals.phaseOneReadOnly = true;
+app.locals.phaseOneCommerceDisabled = true;
+app.locals.phaseOneMongoBusinessDataDisabled = true;
 app.disable("x-powered-by");
 app.set("trust proxy", "loopback");
 
@@ -68,6 +73,16 @@ function sameOriginWrites(req, res, next) {
   return res.status(403).json({ error: "Cross-origin request blocked." });
 }
 
+function phaseOneReadOnly(req, res, next) {
+  if (req.app.locals.phaseOneReadOnly === false) return next();
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    return res.status(503).json({ error: "Admin write operations are disabled during Phase 1." });
+  }
+  const sqlBackedReads = ["/users", "/website-products", "/sigma/health", "/sigma/categories"];
+  if (sqlBackedReads.some((route) => req.path === route || req.path.startsWith(`${route}/`))) return next();
+  return res.status(503).json({ error: "MongoDB business data is unavailable during Phase 1." });
+}
+
 const staticOptions = { fallthrough: true, index: false, maxAge: "7d", setHeaders: (res) => res.setHeader("X-Content-Type-Options", "nosniff") };
 app.use("/uploads", storefrontCors, express.static(env.uploadDir, staticOptions));
 // The storefront's original product photos (/img/...), so the admin can show them without the storefront running.
@@ -104,6 +119,7 @@ const admin = express.Router();
 admin.use(sameOriginWrites);
 admin.use("/auth", authRouter);
 admin.use(requireAuth);
+admin.use(phaseOneReadOnly);
 admin.use("/dashboard", dashboardRouter);
 admin.use("/products", productsRouter);
 admin.use("/categories", categoriesRouter);

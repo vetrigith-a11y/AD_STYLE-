@@ -129,7 +129,7 @@ router.patch("/:id/shipping", can("orders:write"), validate(z.object({
 }));
 
 router.patch("/:id/notes", can("orders:write"), validate(z.object({ notes: z.string().trim().max(1000) })), asyncHandler(async (req, res) => {
-  const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { new: true }).lean();
+  const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { returnDocument: "after" }).lean();
   if (!order) throw notFound("Order");
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));

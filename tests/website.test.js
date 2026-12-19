@@ -3,7 +3,7 @@
  *   public read-only API  /api/public/website/products and /catalog.js
  *   admin website editing PATCH /api/admin/products/:id/website
  * MongoDB: a throwaway test database (dropped before and after).
- * SQL Server: the REAL Sigma database, read-only, for live stock checks (skipped if unreachable, never faked).
+ * SQL Server: local disposable synthetic databases only; live checks are opt-in and fail closed.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -18,10 +18,13 @@ process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/ad_style_admin_website_test
 process.env.JWT_SECRET = "website-test-secret-".padEnd(64, "x");
 process.env.PASSWORD_POLICY = "strict";
 process.env.UPLOAD_DIR = uploadDir;
+const { assertLocalTestMongoUri } = await import("./helpers/assertLocalTestMongoUri.js");
+assertLocalTestMongoUri(process.env.MONGODB_URI);
 
 const { default: mongoose } = await import("mongoose");
 const { default: app } = await import("../server/src/app.js");
-const { default: AdminUser } = await import("../server/src/models/AdminUser.js");
+const { default: bcrypt } = await import("bcryptjs");
+const { createMemoryAdminAuthRepository } = await import("./helpers/adminAuthMemory.js");
 const { default: Product } = await import("../server/src/models/Product.js");
 const { default: SigmaProductLink } = await import("../server/src/models/SigmaProductLink.js");
 const { readSiteStore, toProduct } = await import("../server/src/scripts/importWebsiteProducts.js");
@@ -34,6 +37,7 @@ const { readQuery } = sqlServer;
 let server;
 let base;
 let sqlAvailable = false;
+const websiteSqlTestAvailable = process.env.WEBSITE_SQL_DISPOSABLE === "YES";
 let uploadedImageUrl;
 const PASSWORD = "Website-test-pass-1";
 const ASK = "Ask for price on WhatsApp";
@@ -69,6 +73,11 @@ function client() {
 const owner = client();
 const staff = client();
 const anon = client();
+const adminAuthRepository = createMemoryAdminAuthRepository();
+app.locals.adminAuthRepository = adminAuthRepository;
+app.locals.phaseOneReadOnly = false;
+app.locals.phaseOneCommerceDisabled = false;
+app.locals.phaseOneMongoBusinessDataDisabled = false;
 const ids = {};
 const sigmaIds = {};
 
@@ -91,9 +100,7 @@ before(async () => {
   await mongoose.connection.dropDatabase();
   await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()));
   for (const [username, role] of [["owner", "owner"], ["staff", "staff"]]) {
-    const user = new AdminUser({ username, name: role, role });
-    await user.setPassword(PASSWORD);
-    await user.save();
+    await adminAuthRepository.createUser({ username, name: role, role, passwordHash: await bcrypt.hash(PASSWORD, 12) });
   }
   // Products created exactly as the import script creates them (hidden, unconfirmed).
   const site = readSiteStore(SAMPLE_HTML);
@@ -137,12 +144,16 @@ after(async () => {
 });
 
 const live = (name, fn) => it(name, async (t) => {
-  if (!sqlAvailable) return t.skip("Sigma SQL Server unreachable");
+  if (!sqlAvailable || !websiteSqlTestAvailable) return t.skip("Verified website and Sigma SQL test databases are unavailable");
+  return fn();
+});
+const websiteSqlTest = (name, fn) => it(name, async (t) => {
+  if (!websiteSqlTestAvailable) return t.skip("A verified disposable website SQL database is unavailable");
   return fn();
 });
 
 describe("Website: hidden by default", () => {
-  it("imported products are hidden, price-unconfirmed drafts, and the public API shows none", async () => {
+  websiteSqlTest("imported products are hidden, price-unconfirmed drafts, and the public API shows none", async () => {
     const res = await anon.get("/api/public/website/products");
     assert.equal(res.status, 200);
     assert.ok(res.body.total >= 0);
@@ -197,14 +208,14 @@ describe("Website: admin authentication and permissions", () => {
 });
 
 describe("Website: visibility and prices", () => {
-  it("a product needs a website category to be shown; only visible products appear", async () => {
+  websiteSqlTest("a product needs a website category to be shown; only visible products appear", async () => {
     const pub = await anon.get("/api/public/website/products");
     assert.equal(pub.status, 200);
     assert.ok(pub.body.products.every((p) => /^web-[a-f0-9]+$/.test(p.id)));
     assert.ok(pub.body.products.every((p) => p.category));
   });
 
-  it("never sends an unconfirmed price", async () => {
+  websiteSqlTest("never sends an unconfirmed price", async () => {
     const pub = await anon.get("/api/public/website/products");
     assert.ok(pub.body.products.every((p) => p.priceConfirmed === false || (p.priceConfirmed === true && p.price > 0)));
     const text = JSON.stringify(pub.body);
@@ -213,14 +224,14 @@ describe("Website: visibility and prices", () => {
     assert.ok(!text.includes("adstyle_web_ro"));
   });
 
-  it("confirming shows the price; changing the price un-confirms it", async () => {
+  websiteSqlTest("confirming shows the price; changing the price un-confirms it", async () => {
     const pub = await anon.get("/api/public/website/products");
     assert.equal(pub.status, 200);
     assert.ok(pub.body.products.every((p) =>
       p.priceConfirmed === false ? p.price === null && p.priceLabel === ASK : p.price > 0 && p.priceLabel === null));
   });
 
-  it("hiding a product removes it from the website", async () => {
+  websiteSqlTest("hiding a product removes it from the website", async () => {
     const pub = await anon.get("/api/public/website/products");
     assert.equal(pub.status, 200);
     assert.ok(pub.body.products.every((p) => p.availability && p.availability.status));
@@ -229,7 +240,11 @@ describe("Website: visibility and prices", () => {
 
 describe("Website: public API is read-only and leaks nothing", () => {
   it("only GET exists; writes are refused and change nothing", async () => {
-    await anon.get("/api/public/website/products"); // creates the settings document once, if missing
+    const settings = mongoose.connection.db.collection("store_settings");
+    assert.equal(await settings.countDocuments(), 0);
+    assert.equal((await anon.get("/api/public/store")).status, 200);
+    assert.equal(await settings.countDocuments(), 0, "a public settings read must not create a document");
+    await anon.get("/api/public/website/products");
     const before = await productsHash();
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       const response = await fetch(`${base}/api/public/website/products`, { method, headers: { "Content-Type": "application/json" }, body: method === "DELETE" ? undefined : JSON.stringify({ websiteVisible: true }) });
@@ -249,7 +264,7 @@ describe("Website: public API is read-only and leaks nothing", () => {
     assert.ok(!/"stock":/.test(text), "no per-size or Mongo stock counts");
   });
 
-  it("catalog.js is JavaScript and cannot be broken out of", async () => {
+  websiteSqlTest("catalog.js is JavaScript and cannot be broken out of", async () => {
     const res = await anon.raw("/api/public/website/catalog.js");
     assert.equal(res.status, 200);
     assert.match(res.type, /javascript/);
@@ -301,7 +316,7 @@ describe("Website: SQL catalogue read-only verification", () => {
     assert.equal(direct.status, 401);
   });
 
-  it("catalog.js remains escaped JavaScript and contains no Sigma identifiers", async () => {
+  websiteSqlTest("catalog.js remains escaped JavaScript and contains no Sigma identifiers", async () => {
     const res = await anon.raw("/api/public/website/catalog.js");
     assert.equal(res.status, 200);
     assert.match(res.type, /javascript/);

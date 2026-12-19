@@ -1,0 +1,87 @@
+/* =====================================================================================
+   LIVE PRODUCTS from the AD STYLE admin API (read-only)
+   GET /api/public/website/products
+   - Only products published in the admin appear (switched on for the website and linked to
+     their original Sigma product).
+   - Stock is live from the shop's billing system (Sigma). The API sends an availability
+     status, not the stock numbers, except "Only N left" when stock is low.
+   - A product without a confirmed price shows "Ask for price on WhatsApp" and is ordered
+     on WhatsApp. An out-of-stock product cannot be added to the bag.
+   Local development uses the backend on port 5000; production uses same-origin Vercel rewrites.
+   ===================================================================================== */
+import { setProducts } from './store.js';
+import { toast } from '../scripts/core/utils.js';
+
+var defaultApiBase=import.meta.env.DEV?(location.protocol+'//'+location.hostname+':5000'):'';
+export var API_BASE=defaultApiBase;
+export var ASKP='Ask for price on WhatsApp';
+export var catalogReady=false;
+export var catalogAvailable=false;
+/* the shop's WhatsApp number from the admin settings (store.whatsapp); this is the number the site always used */
+export var WA_NUM='918973545849';
+function waNumber(n){n=String(n||'').replace(/\D/g,'');if(n.length===10)n='91'+n;return n.length>=11?n:'918973545849'}
+
+var NOPHOTO='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800"><rect width="600" height="800" fill="#e9e6e1"/><text x="300" y="410" font-family="sans-serif" font-size="30" fill="#8a857d" text-anchor="middle">Photo coming soon</text></svg>');
+
+/* Photo and 3D paths saved in the admin:
+   "img/x.webp"    -> this site's public/assets/images/x.webp
+   "models/x.glb"  -> this site's public/assets/models/x.glb
+   "/uploads/x.jpg" -> uploaded in the admin, served by the admin API
+   https:// links stay as they are. */
+export function srcOf(u){
+  u=String(u||'');
+  if(/^https?:\/\//.test(u))return u;
+  if(/^\/assets\//.test(u))return u.replace(/\.(?:jpe?g|png)$/i,'.webp');
+  if(/^img\//.test(u))return '/assets/images/'+u.slice(4);
+  if(/^models\//.test(u))return '/assets/models/'+u.slice(7);
+  if(u.charAt(0)==='/')return API_BASE+u;
+  return '';
+}
+
+/* admin website category -> the site's section key */
+var CATKEY={shirts:'shirts',tshirts:'tshirts',trousers:'pants',jeans:'jeans',shoes:'shoes'};
+
+/* API product list -> the STORE shape the site's scripts use */
+export function storeFrom(c){
+  var S={shirts:[],tshirts:[],pants:[],jeans:[],shoes:[]};
+  if(!c||!c.products)return S;
+  c.products.forEach(function(p){
+    var k=CATKEY[p.category];if(!k)return;
+    var cols=(p.colours||[]).map(function(col){
+      var v=(col.images||[]).map(function(im){return {l:im.label||'',f:srcOf(im.src),m:im.fit?'fit':'fill'}}).filter(function(x){return x.f});
+      var o={n:col.name||p.colour||'',c:col.hex||'#cccccc',v:v};
+      if(col.rack)o.rack=col.rack;
+      if(k==='shoes')o.g=col.name||'';
+      return o;
+    });
+    if(!cols.length)cols=[{n:p.colour||'',c:'#cccccc',v:[]}];
+    var gallery=(p.images&&p.images.gallery||[]).map(function(src,i){return {l:'Gallery '+(i+1),f:srcOf(src),m:'fill'}}).filter(function(x){return x.f});
+    gallery.forEach(function(image){
+      if(!cols[0].v.some(function(view){return view.f===image.f}))cols[0].v.push(image);
+    });
+    cols.forEach(function(col){if(!col.v.length)col.v=[{l:'Photo coming soon',f:NOPHOTO,m:'fill'}]});
+    var out=p.availability&&p.availability.status==='out_of_stock';
+    S[k].push({id:p.id,cat:k,kind:p.kind||undefined,type:p.type||undefined,sub:p.sub||undefined,code:p.code,name:p.name,
+      price:p.price,mrp:p.mrp,fabric:p.fabric||'',fit:p.fit||'',badge:p.badge||undefined,desc:p.description||'',
+      det:(p.details||[]).map(function(d){return [d.label,d.value]}),cols:cols,sizes:p.sizes||[],
+      avail:p.availability||{status:'unknown',label:'Ask in store for stock'},buy:p.purchasable===true,
+      oos:out?(p.sizes&&p.sizes.length?p.sizes:null):undefined,rail:p.featuredOnRail===true,railOrder:p.railOrder||0,model3d:p.model3d||null});
+  });
+  return S;
+}
+
+/* Loads the published products into STORE/ITEMS. If the API cannot be reached the shop sections
+   stay empty (no made-up products are shown) and the reason is logged in the browser console. */
+export function loadCatalog(){
+  var ctl=window.AbortController?new AbortController():null,tm=setTimeout(function(){ctl&&ctl.abort()},15000);
+  return fetch(API_BASE+'/api/public/website/products',{headers:{Accept:'application/json'},cache:'no-store',signal:ctl&&ctl.signal})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+    .then(function(c){
+      WA_NUM=waNumber(c&&c.store&&c.store.whatsapp);
+      setProducts(storeFrom(c));
+      catalogAvailable=Boolean(c);
+      return c;
+    })
+    .catch(function(e){console.warn('[catalog] Could not load products from '+API_BASE+': '+(e&&e.message||e));setProducts({});toast('The product catalogue is temporarily unavailable. Please try again later.');return null})
+    .finally(function(){clearTimeout(tm);catalogReady=true;window.dispatchEvent(new CustomEvent('catalog:ready'))});
+}

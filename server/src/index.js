@@ -1,14 +1,19 @@
 import mongoose from "mongoose";
 import app from "./app.js";
 import { assertRuntimeConfig, env } from "./config/env.js";
-import AdminUser from "./models/AdminUser.js";
+import { adminAuthRepository } from "./services/adminAuthRepository.js";
 
 async function start() {
   assertRuntimeConfig();
   await mongoose.connect(env.mongoUri);
   console.info(`MongoDB connected (${mongoose.connection.name}).`);
-  if (!(await AdminUser.exists({}))) {
-    console.warn("No admin accounts exist yet. Create the owner account with:\n  npm run create-admin -- --email you@example.com --name \"Your Name\"");
+  try {
+    if (!(await adminAuthRepository.countUsers())) {
+      console.warn("No admin accounts exist in AD_STYLE_ADMIN_AUTH. Provision an approved owner account with the create-admin utility.");
+    }
+  } catch (error) {
+    if (error.status !== 503) throw error;
+    console.error("Admin authentication SQL is unavailable; admin authentication and protected admin routes will fail closed.");
   }
   app.listen(env.port, () => console.info(`AD STYLE admin API listening on http://localhost:${env.port}`));
 }

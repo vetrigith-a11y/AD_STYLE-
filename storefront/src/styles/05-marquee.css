@@ -1,0 +1,6 @@
+/* marquee */
+.marq{background:var(--ink);color:var(--paper);overflow:hidden;padding:20px 0;white-space:nowrap;border-top:1px solid rgba(152,40,38,.5)}
+.marq.paused .track{animation-play-state:paused}.marq .track{display:inline-flex;gap:44px;animation:mq 38s linear infinite;font-family:var(--f-display);font-style:italic;font-size:clamp(26px,4.4vw,48px);line-height:1.1}
+@keyframes mq{to{transform:translateX(-50%)}}
+
+

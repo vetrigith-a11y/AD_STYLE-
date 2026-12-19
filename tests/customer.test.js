@@ -22,6 +22,7 @@ const { default: jwt } = await import("jsonwebtoken");
 const { default: app } = await import("../server/src/app.js");
 const Customer = (await import("../server/src/models/Customer.js")).default;
 const Order = (await import("../server/src/models/Order.js")).default;
+app.locals.phaseOneCommerceDisabled = false;
 
 let server;
 let base;

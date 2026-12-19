@@ -16,12 +16,12 @@
  * Products come from SQL Server (AD_STYLE_WEBSITE, see services/webDb.js); each carries its exact Sigma ID.
  * Nothing here writes to the website database or to Sigma.
  */
-import { getSettings } from "../models/misc.js";
 import { listVisibleProducts } from "./webDb.js";
 import { isSigmaUnavailable, stockByIds } from "./sigma.js";
 import { createHash } from "node:crypto";
 
 const ASK_PRICE = "Ask for price on WhatsApp";
+const LOW_STOCK_THRESHOLD = 5;
 
 function availability(stock, threshold) {
   if (stock <= 0) return { status: "out_of_stock", label: "Out of stock", inStock: false, quantity: 0 };
@@ -107,8 +107,7 @@ function toWebsiteItem(product, sigmaRow, { threshold }) {
  * such as an ID missing from Sigma can be checked without changing Sigma.
  */
 export async function websiteCatalog({ lookup = stockByIds } = {}) {
-  const settings = await getSettings();
-  const threshold = settings.sigmaLowStockThreshold ?? 5;
+  const threshold = LOW_STOCK_THRESHOLD;
   const products = await listVisibleProducts();
   const linkOf = new Map(products.map((p) => [p._id, p.sigmaId]));
   const links = products.filter((p) => p.sigmaId).map((p) => ({ sigmaId: p.sigmaId }));
@@ -135,7 +134,7 @@ export async function websiteCatalog({ lookup = stockByIds } = {}) {
   return {
     generatedAt: new Date().toISOString(),
     stockLive,
-    store: { name: settings.storeName || "AD STYLE", whatsapp: settings.whatsapp || "", phone: settings.phone || "" },
+    store: { name: "AD STYLE", whatsapp: "", phone: "" },
     total: items.length,
     products: items,
   };

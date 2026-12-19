@@ -198,7 +198,7 @@ router.put("/listings/:id", can("catalog:write"), validate(listingBody), sigmaRo
   const before = await SigmaListing.findOne({ sigmaId: id }).lean();
   const set = { ...req.body, updatedBy: req.user.name };
   if (req.body.published && !before?.published) Object.assign(set, { publishedBy: req.user.name, publishedAt: new Date() });
-  const listing = await SigmaListing.findOneAndUpdate({ sigmaId: id }, { $set: set, $setOnInsert: { sigmaId: id } }, { upsert: true, new: true }).lean();
+  const listing = await SigmaListing.findOneAndUpdate({ sigmaId: id }, { $set: set, $setOnInsert: { sigmaId: id } }, { upsert: true, returnDocument: "after" }).lean();
   res.json({ listing });
 }));
 
@@ -402,7 +402,7 @@ router.put("/mapping/:productId", can("catalog:write"), validate(z.object({
     link = await SigmaProductLink.findOneAndUpdate(
       { websiteProduct: product._id },
       { $set: { sigmaId, linkedBy: req.user.name } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: "after" },
     ).lean();
   } catch (error) {
     if (error?.code === 11000) throw conflict(`Sigma product "${sigmaId}" is already linked to another website product.`);

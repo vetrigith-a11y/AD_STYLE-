@@ -178,7 +178,7 @@ export async function updateOrderStatus(orderId, { status, note = "", carrier, t
   const updated = await Order.findOneAndUpdate(
     { _id: order._id, status: order.status },
     { $set: set, $push: { statusHistory: { status, note: historyNote.filter(Boolean).join(" "), by, at: new Date() } } },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!updated) throw conflict("This order was changed by someone else. Reload and try again.");
 

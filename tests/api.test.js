@@ -8,19 +8,25 @@ import { once } from "node:events";
 import { after, before, describe, it } from "node:test";
 
 const TEST_URI = process.env.TEST_MONGODB_URI || "mongodb://127.0.0.1:27017/ad_style_admin_test";
-if (!/test/i.test(TEST_URI)) throw new Error("TEST_MONGODB_URI must point at a database whose name contains 'test'.");
+const { assertLocalTestMongoUri } = await import("./helpers/assertLocalTestMongoUri.js");
+assertLocalTestMongoUri(TEST_URI);
 process.env.MONGODB_URI = TEST_URI;
 process.env.JWT_SECRET = "test-secret-".padEnd(64, "x");
 process.env.CLIENT_ORIGIN = "http://storefront.test";
-process.env.ADMIN_CLIENT_ORIGINS = "http://admin.test";
 process.env.PUBLIC_URL = "";
 
 const { default: mongoose } = await import("mongoose");
+const { default: bcrypt } = await import("bcryptjs");
 const { default: app } = await import("../server/src/app.js");
-const { default: AdminUser } = await import("../server/src/models/AdminUser.js");
+const { createMemoryAdminAuthRepository } = await import("./helpers/adminAuthMemory.js");
 
 let server;
 let base;
+const adminAuthRepository = createMemoryAdminAuthRepository();
+app.locals.adminAuthRepository = adminAuthRepository;
+app.locals.phaseOneReadOnly = false;
+app.locals.phaseOneCommerceDisabled = false;
+app.locals.phaseOneMongoBusinessDataDisabled = false;
 const PASSWORD = "Sup3rSecret!pw";
 
 /** Minimal cookie-aware client. */
@@ -43,22 +49,37 @@ function client() {
     put: (path, body) => call("PUT", path, body),
     patch: (path, body) => call("PATCH", path, body),
     del: (path) => call("DELETE", path),
+    getCookie: () => cookie,
+    setCookie: (value) => { cookie = value; },
   };
 }
 
 const owner = client();
 const staff = client();
+const staffOther = client();
 const anon = client();
+let inactiveId;
 
 before(async () => {
   await mongoose.connect(TEST_URI);
   await mongoose.connection.dropDatabase();
   await Promise.all(Object.values(mongoose.models).map((model) => model.syncIndexes()));
   for (const [email, role] of [["owner@test.local", "owner"], ["staff@test.local", "staff"]]) {
-    const user = new AdminUser({ email, name: role === "owner" ? "Owner" : "Staffer", role });
-    await user.setPassword(PASSWORD);
-    await user.save();
+    await adminAuthRepository.createUser({
+      email,
+      name: role === "owner" ? "Owner" : "Staffer",
+      role,
+      passwordHash: await bcrypt.hash(PASSWORD, 12),
+    });
   }
+  const inactive = await adminAuthRepository.createUser({
+    email: "inactive@test.local",
+    name: "Inactive",
+    role: "staff",
+    passwordHash: await bcrypt.hash(PASSWORD, 12),
+  });
+  inactiveId = inactive._id;
+  await adminAuthRepository.updateAccess({ id: inactiveId, actorId: "test-actor", active: false });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = `http://127.0.0.1:${server.address().port}`;
@@ -104,6 +125,12 @@ describe("authentication and authorization", () => {
   it("rejects a wrong password and accepts the right one", async () => {
     const bad = await owner.post("/api/admin/auth/login", { email: "owner@test.local", password: "wrong-password1" });
     assert.equal(bad.status, 401);
+    const unknown = await owner.post("/api/admin/auth/login", { email: "missing@test.local", password: "wrong-password1" });
+    assert.equal(unknown.status, bad.status);
+    assert.equal(unknown.body.error, bad.body.error);
+    const inactive = await owner.post("/api/admin/auth/login", { email: "inactive@test.local", password: PASSWORD });
+    assert.equal(inactive.status, 401);
+    assert.equal(inactive.body.error, bad.body.error);
     const good = await owner.post("/api/admin/auth/login", { email: "OWNER@test.local", password: PASSWORD });
     assert.equal(good.status, 200);
     assert.equal(good.body.user.role, "owner");
@@ -113,24 +140,87 @@ describe("authentication and authorization", () => {
     assert.equal(me.status, 200);
     const staffLogin = await staff.post("/api/admin/auth/login", { email: "staff@test.local", password: PASSWORD });
     assert.equal(staffLogin.status, 200);
+    assert.equal(staffLogin.body.permissions.includes("settings:write"), false);
+    assert.equal(staffLogin.body.permissions.includes("orders:write"), true);
+    assert.equal((await staffOther.post("/api/admin/auth/login", { email: "staff@test.local", password: PASSWORD })).status, 200);
+  });
+
+  it("protects the last active owner", async () => {
+    const onlyOwner = await adminAuthRepository.findByLogin("owner@test.local");
+    const result = await adminAuthRepository.updateAccess({
+      id: onlyOwner._id,
+      actorId: "f".repeat(24),
+      role: "manager",
+    });
+    assert.equal(result.error, "lastOwner");
+    assert.equal((await adminAuthRepository.findById(onlyOwner._id)).role, "owner");
+  });
+
+  it("applies role and activation changes to existing sessions", async () => {
+    const created = await owner.post("/api/admin/users", {
+      name: "Managed Test",
+      username: "managed-test",
+      email: "managed@test.local",
+      role: "staff",
+      password: PASSWORD,
+    });
+    assert.equal(created.status, 201);
+    const managedId = created.body.user.id;
+    const managed = client();
+    const login = await managed.post("/api/admin/auth/login", { login: "MANAGED-TEST", password: PASSWORD });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.permissions.includes("catalog:write"), false);
+
+    const promoted = await owner.patch(`/api/admin/users/${managedId}`, { role: "manager" });
+    assert.equal(promoted.status, 200);
+    const managerSession = await managed.get("/api/admin/auth/me");
+    assert.equal(managerSession.body.permissions.includes("catalog:write"), true);
+    assert.equal(managerSession.body.permissions.includes("users:manage"), false);
+
+    const disabled = await owner.patch(`/api/admin/users/${managedId}`, { active: false });
+    assert.equal(disabled.status, 200);
+    assert.equal((await managed.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await managed.post("/api/admin/auth/login", { login: "managed-test", password: PASSWORD })).status, 401);
+
+    const enabled = await owner.patch(`/api/admin/users/${managedId}`, { active: true });
+    assert.equal(enabled.status, 200);
+    assert.equal((await managed.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await managed.post("/api/admin/auth/login", { login: "managed-test", password: PASSWORD })).status, 200);
+  });
+
+  it("locks after five failures and clears lockout state after a successful login", async () => {
+    await adminAuthRepository.createUser({
+      email: "lockout@test.local",
+      name: "Lockout Test",
+      role: "staff",
+      passwordHash: await bcrypt.hash(PASSWORD, 12),
+    });
+    const lockoutClient = client();
+    const failures = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      failures.push(await lockoutClient.post("/api/admin/auth/login", {
+        login: "LOCKOUT@TEST.LOCAL",
+        password: "wrong-password1",
+      }));
+    }
+    assert.ok(failures.every((result) => result.status === 401));
+    const lockedState = adminAuthRepository.testOnly.snapshotByLogin("lockout@test.local");
+    assert.equal(lockedState.failedLogins, 0);
+    assert.ok(lockedState.lockUntil > new Date());
+    const locked = await lockoutClient.post("/api/admin/auth/login", { login: "lockout@test.local", password: PASSWORD });
+    assert.equal(locked.status, 401);
+    assert.equal(locked.body.error, failures[0].body.error);
+
+    adminAuthRepository.testOnly.expireLock("lockout@test.local");
+    assert.equal((await lockoutClient.post("/api/admin/auth/login", { login: "lockout@test.local", password: PASSWORD })).status, 200);
+    const resetState = adminAuthRepository.testOnly.snapshotByLogin("lockout@test.local");
+    assert.equal(resetState.failedLogins, 0);
+    assert.equal(resetState.lockUntil, undefined);
   });
 
   it("blocks cross-origin admin writes", async () => {
     const response = await fetch(`${base}/api/admin/auth/logout`, { method: "POST", headers: { Origin: "http://evil.test" } });
     assert.equal(response.status, 403);
-  });
-
-  it("allows admin writes from the configured proxied admin origin", async () => {
-    const response = await fetch(`${base}/api/admin/auth/logout`, { method: "POST", headers: { Origin: "http://admin.test" } });
-    assert.equal(response.status, 200);
-  });
-
-  it("allows admin writes through the current Vercel alias", async () => {
-    const response = await fetch(`${base}/api/admin/auth/logout`, {
-      method: "POST",
-      headers: { Origin: "https://ad-style-rho.vercel.app" },
-    });
-    assert.equal(response.status, 200);
   });
 });
 
@@ -415,15 +505,21 @@ describe("dashboard, reports and public storefront API", () => {
     const saved = await owner.put("/api/admin/settings", { storeName: "AD STYLE", email: "", shippingFee: 49, freeShippingThreshold: 999, defaultLowStockThreshold: 5 });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal((await staff.get("/api/admin/users")).status, 403);
-    assert.equal((await owner.get("/api/admin/users")).body.users.length, 2);
+    const users = (await owner.get("/api/admin/users")).body.users;
+    assert.equal(users.length, 5);
+    assert.ok(users.every((user) => user.passwordHash === undefined));
   });
 
   it("invalidates other sessions after a password change", async () => {
     const changed = await staff.put("/api/admin/auth/password", { currentPassword: PASSWORD, newPassword: "An0ther-strong-pw" });
     assert.equal(changed.status, 200);
     assert.equal((await staff.get("/api/admin/auth/me")).status, 200); // this session was re-issued
+    assert.equal((await staffOther.get("/api/admin/auth/me")).status, 401);
+    const copiedSession = client();
+    copiedSession.setCookie(owner.getCookie());
     const logout = await owner.post("/api/admin/auth/logout");
     assert.equal(logout.status, 200);
     assert.equal((await owner.get("/api/admin/auth/me")).status, 401);
+    assert.equal((await copiedSession.get("/api/admin/auth/me")).status, 401);
   });
 });

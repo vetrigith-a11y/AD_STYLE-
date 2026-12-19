@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
-import AdminUser from "../models/AdminUser.js";
+import { adminAuthRepository } from "../services/adminAuthRepository.js";
 import { HttpError, forbidden } from "../utils/http.js";
 
 export const SESSION_COOKIE = "ads_admin_session";
@@ -24,7 +24,7 @@ export const PERMISSIONS = {
   "users:manage": ["owner"],
 };
 
-export const permissionsFor = (role) => Object.keys(PERMISSIONS).filter((key) => PERMISSIONS[key].includes(role));
+export const permissionsFor = (user) => Array.isArray(user?.permissions) ? user.permissions : [];
 
 const cookieOptions = () => ({ httpOnly: true, sameSite: "strict", secure: env.cookieSecure, path: "/api" });
 
@@ -50,7 +50,8 @@ export async function requireAuth(req, _res, next) {
     } catch {
       throw new HttpError(401, "Your session has expired. Please sign in again.");
     }
-    const user = await AdminUser.findById(payload.sub);
+    const repository = req.app.locals.adminAuthRepository || adminAuthRepository;
+    const user = await repository.findById(payload.sub);
     if (!user || !user.active || user.tokenVersion !== payload.v) {
       throw new HttpError(401, "Your session is no longer valid. Please sign in again.");
     }
@@ -64,7 +65,7 @@ export async function requireAuth(req, _res, next) {
 export const can = (permission) => {
   if (!PERMISSIONS[permission]) throw new Error(`Unknown permission ${permission}`);
   return (req, _res, next) => {
-    if (!req.user || !PERMISSIONS[permission].includes(req.user.role)) return next(forbidden());
+    if (!req.user || !req.user.permissions.includes(permission)) return next(forbidden());
     return next();
   };
 };

@@ -1,8 +1,8 @@
 import { Router } from "express";
+import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
-import AdminUser from "../models/AdminUser.js";
 import { getSettings, Notification, Setting } from "../models/misc.js";
 import { asyncHandler, badRequest, conflict, notFound } from "../utils/http.js";
 import { optionalEmail, passwordRule, usernameRule } from "./auth.js";
@@ -31,7 +31,7 @@ settings.put("/", can("settings:write"), validate(z.object({
   invoiceFooter: z.string().trim().max(300).default(""),
   dashboardBackground: z.string().trim().max(500).default(""),
 })), asyncHandler(async (req, res) => {
-  const updated = await Setting.findOneAndUpdate({ key: "store" }, { $set: req.body }, { upsert: true, new: true, runValidators: true });
+  const updated = await Setting.findOneAndUpdate({ key: "store" }, { $set: req.body }, { upsert: true, returnDocument: "after", runValidators: true });
   res.json({ settings: updated });
 }));
 
@@ -39,8 +39,8 @@ settings.put("/", can("settings:write"), validate(z.object({
 export const users = Router();
 users.use(can("users:manage"));
 
-users.get("/", asyncHandler(async (_req, res) => {
-  const list = await AdminUser.find().sort({ createdAt: 1 });
+users.get("/", asyncHandler(async (req, res) => {
+  const list = await req.app.locals.adminAuthRepository.findUsers();
   res.json({ users: list.map((user) => user.toSafeJSON()) });
 }));
 
@@ -53,11 +53,16 @@ users.post("/", validate(z.object({
 }).refine((body) => body.username || body.email, { path: ["username"], message: "Give a username or an email to sign in with." })), asyncHandler(async (req, res) => {
   const username = req.body.username.toLowerCase() || undefined;
   const email = req.body.email.toLowerCase() || undefined;
-  if (username && (await AdminUser.exists({ username }))) throw conflict("That username is taken.");
-  if (email && (await AdminUser.exists({ email }))) throw conflict("An admin with this email already exists.");
-  const user = new AdminUser({ name: req.body.name, username, email, role: req.body.role });
-  await user.setPassword(req.body.password);
-  await user.save();
+  const repository = req.app.locals.adminAuthRepository;
+  if (username && (await repository.existsByUsername(username))) throw conflict("That username is taken.");
+  if (email && (await repository.existsByEmail(email))) throw conflict("An admin with this email already exists.");
+  const user = await repository.createUser({
+    name: req.body.name,
+    username,
+    email,
+    role: req.body.role,
+    passwordHash: await bcrypt.hash(req.body.password, 12),
+  });
   res.status(201).json({ user: user.toSafeJSON() });
 }));
 
@@ -65,18 +70,18 @@ users.patch("/:id", validate(z.object({
   role: z.enum(["owner", "manager", "staff"]).optional(),
   active: z.boolean().optional(),
 })), asyncHandler(async (req, res) => {
-  const user = await AdminUser.findById(req.params.id);
-  if (!user) throw notFound("Admin user");
-  if (String(user._id) === String(req.user._id)) throw badRequest("You cannot change your own role or access.");
-  const losingOwner = user.role === "owner" && ((req.body.role && req.body.role !== "owner") || req.body.active === false);
-  if (losingOwner && (await AdminUser.countDocuments({ role: "owner", active: true })) <= 1) throw badRequest("The store needs at least one active owner.");
-  if (req.body.role) user.role = req.body.role;
-  if (req.body.active !== undefined) {
-    user.active = req.body.active;
-    if (!req.body.active) user.tokenVersion += 1; // ends their sessions
-  }
-  await user.save();
-  res.json({ user: user.toSafeJSON() });
+  const outcome = await req.app.locals.adminAuthRepository.updateAccess({
+    id: req.params.id,
+    actorId: req.user._id,
+    role: req.body.role,
+    active: req.body.active,
+    invalidateSessions: req.body.active === false,
+  });
+  if (outcome.error === "missing") throw notFound("Admin user");
+  if (outcome.error === "self") throw badRequest("You cannot change your own role or access.");
+  if (outcome.error === "lastOwner") throw badRequest("The store needs at least one active owner.");
+  if (!outcome.user) throw notFound("Admin user");
+  res.json({ user: outcome.user.toSafeJSON() });
 }));
 
 /* ================= Notifications ================= */

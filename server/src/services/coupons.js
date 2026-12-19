@@ -37,7 +37,7 @@ export async function claimCoupon(couponId) {
   const claimed = await Coupon.findOneAndUpdate(
     { _id: couponId, $or: [{ usageLimit: 0 }, { $expr: { $lt: ["$usedCount", "$usageLimit"] } }] },
     { $inc: { usedCount: 1 } },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!claimed) throw badRequest("This coupon has reached its usage limit.");
   return claimed;

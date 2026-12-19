@@ -1,0 +1,22 @@
+:root{
+  /* Layout: a cream brand hero where the logo assembles on scroll, then the collections:
+     photo hanger showrooms for shirts and T-shirts, and shop grids for trousers, jeans and shoes. */
+  --ink:#0a0a0b; --ink-2:#151517; --paper:#f4f4f1; --paper-2:#e4e4df;
+  --cream:#f6e6d2; --cream-2:#efd9c0; --brand:#982826;
+  --mute-d:#a5a5a1; --mute-l:#5a5a57;
+  --line-d:rgba(244,244,241,.16); --line-l:rgba(10,10,11,.16);
+  --f-display:'Bodoni Moda','Bodoni 72',Didot,'Times New Roman',serif;
+  --f-body:'Hanken Grotesk',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --f-mono:'DM Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --nav:62px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:var(--nav)}
+body{margin:0;background:var(--ink);color:var(--paper);font:400 16px/1.55 var(--f-body);-webkit-font-smoothing:antialiased}
+main{overflow-x:clip}
+button{font:inherit;color:inherit}
+img{display:block}
+:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+body.lock{overflow:hidden}
+

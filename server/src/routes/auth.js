@@ -1,9 +1,11 @@
 import { Router } from "express";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { clearSession, issueSession, permissionsFor, requireAuth, SESSION_COOKIE } from "../middleware/auth.js";
+import { env } from "../config/env.js";
 import { validate } from "../middleware/validate.js";
-import AdminUser from "../models/AdminUser.js";
 import { asyncHandler, badRequest, HttpError } from "../utils/http.js";
 
 const router = Router();
@@ -16,9 +18,6 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "Too many sign-in attempts. Try again in 15 minutes." },
 });
-
-const MAX_FAILED = 5;
-const LOCK_MINUTES = 15;
 
 /*
  * PASSWORD_POLICY=strict (default): at least 10 characters with letters and a number.
@@ -33,7 +32,8 @@ export const passwordRule = BASIC_PASSWORDS
     .refine((value) => /[A-Za-z]/.test(value) && /\d/.test(value), "Use letters and at least one number.");
 export const passwordHint = BASIC_PASSWORDS ? "At least 4 characters." : "At least 10 characters, with letters and a number.";
 
-const me = (user) => ({ user: user.toSafeJSON(), permissions: permissionsFor(user.role), passwordHint });
+const me = (user) => ({ user: user.toSafeJSON(), permissions: permissionsFor(user), passwordHint });
+const dummyPasswordHash = bcrypt.hashSync("invalid admin password", 12);
 
 router.post("/login", loginLimiter, validate(z.object({
   // Username or email. `email` is still accepted for older clients.
@@ -42,27 +42,26 @@ router.post("/login", loginLimiter, validate(z.object({
   password: z.string().min(1, "Enter your password.").max(128),
 }).refine((body) => body.login || body.email, { path: ["login"], message: "Enter your username or email." })), asyncHandler(async (req, res) => {
   const id = (req.body.login || req.body.email).toLowerCase();
-  const user = await AdminUser.findOne({ $or: [{ username: id }, { email: id }] });
+  const repository = req.app.locals.adminAuthRepository;
+  const user = await repository.findByLogin(id);
   const invalid = new HttpError(401, "Incorrect username or password.");
-  if (!user || !user.active) throw invalid;
-  if (user.lockUntil && user.lockUntil > new Date()) {
-    throw new HttpError(429, "This account is temporarily locked after repeated failed sign-ins. Try again later.");
-  }
-  if (!(await user.checkPassword(req.body.password))) {
-    user.failedLogins += 1;
-    if (user.failedLogins >= MAX_FAILED) {
-      user.lockUntil = new Date(Date.now() + LOCK_MINUTES * 60 * 1000);
-      user.failedLogins = 0;
-    }
-    await user.save();
+  if (!user || !user.active) {
+    await bcrypt.compare(req.body.password, dummyPasswordHash);
     throw invalid;
   }
-  user.failedLogins = 0;
-  user.lockUntil = undefined;
-  user.lastLoginAt = new Date();
-  await user.save();
-  issueSession(res, user);
-  res.json(me(user));
+  if (user.lockUntil && user.lockUntil > new Date()) {
+    await bcrypt.compare(req.body.password, dummyPasswordHash);
+    throw invalid;
+  }
+  if (!(await bcrypt.compare(req.body.password, user.passwordHash || dummyPasswordHash))) {
+    await repository.recordFailedLogin(user._id);
+    throw invalid;
+  }
+  if (!(await repository.recordSuccessfulLogin(user._id))) throw invalid;
+  const updatedUser = await repository.findById(user._id);
+  if (!updatedUser) throw invalid;
+  issueSession(res, updatedUser);
+  res.json(me(updatedUser));
 }));
 
 /** Session probe for the app shell: 200 either way, so a signed-out visit logs no error. */
@@ -77,14 +76,31 @@ router.get("/session", (req, res, next) => {
   });
 });
 
-router.post("/logout", (_req, res) => {
+router.post("/logout", asyncHandler(async (req, res) => {
+  const token = req.cookies?.[SESSION_COOKIE];
   clearSession(res);
+  if (token) {
+    let payload;
+    try {
+      payload = jwt.verify(token, env.jwtSecret, { algorithms: ["HS256"] });
+    } catch (error) {
+      if (!(error instanceof jwt.JsonWebTokenError)) throw error;
+    }
+    if (payload && typeof payload === "object" && typeof payload.sub === "string" && Number.isInteger(payload.v)) {
+      await req.app.locals.adminAuthRepository.revokeSessions(payload.sub, payload.v);
+    }
+  }
   res.json({ ok: true });
-});
+}));
 
 router.use(requireAuth);
 
 router.get("/me", (req, res) => res.json(me(req.user)));
+router.use((req, res, next) => {
+  if (req.app.locals.phaseOneReadOnly === false) return next();
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+  return res.status(503).json({ error: "Admin account changes are disabled during Phase 1." });
+});
 
 export const usernameRule = z.string().trim().regex(/^[A-Za-z0-9._-]{3,40}$/, "Use 3–40 letters, numbers, dots, dashes or underscores.");
 export const optionalEmail = z.string().trim().email("Enter a valid email address.").max(160).or(z.literal("")).default("");
@@ -95,12 +111,13 @@ router.put("/profile", validate(z.object({
   email: optionalEmail,
   avatar: z.string().trim().max(500).optional().default(""),
 }).refine((body) => body.username || body.email, { path: ["username"], message: "Keep a username or an email to sign in with." })), asyncHandler(async (req, res) => {
-  req.user.name = req.body.name;
-  req.user.username = req.body.username ? req.body.username.toLowerCase() : undefined;
-  req.user.email = req.body.email ? req.body.email.toLowerCase() : undefined;
-  req.user.avatar = req.body.avatar;
-  await req.user.save();
-  res.json(me(req.user));
+  const user = await req.app.locals.adminAuthRepository.updateProfile(req.user._id, {
+    ...req.body,
+    username: req.body.username.toLowerCase(),
+    email: req.body.email.toLowerCase(),
+  });
+  if (!user) throw new HttpError(401, "Your session is no longer valid. Please sign in again.");
+  res.json(me(user));
 }));
 
 router.put("/notification-prefs", validate(z.object({
@@ -108,21 +125,21 @@ router.put("/notification-prefs", validate(z.object({
   lowStock: z.boolean(),
   reviews: z.boolean(),
 })), asyncHandler(async (req, res) => {
-  req.user.notificationPrefs = req.body;
-  await req.user.save();
-  res.json(me(req.user));
+  const user = await req.app.locals.adminAuthRepository.updateNotificationPrefs(req.user._id, req.body);
+  if (!user) throw new HttpError(401, "Your session is no longer valid. Please sign in again.");
+  res.json(me(user));
 }));
 
 router.put("/password", validate(z.object({
   currentPassword: z.string().min(1, "Enter your current password.").max(128),
   newPassword: passwordRule,
 })), asyncHandler(async (req, res) => {
-  if (!(await req.user.checkPassword(req.body.currentPassword))) throw badRequest("Your current password is incorrect.", { currentPassword: "Incorrect password." });
+  if (!(await bcrypt.compare(req.body.currentPassword, req.user.passwordHash || dummyPasswordHash))) throw badRequest("Your current password is incorrect.", { currentPassword: "Incorrect password." });
   if (req.body.currentPassword === req.body.newPassword) throw badRequest("Choose a password different from your current one.", { newPassword: "Same as current password." });
-  await req.user.setPassword(req.body.newPassword);
-  req.user.tokenVersion += 1; // signs out every other session
-  await req.user.save();
-  issueSession(res, req.user);
+  const passwordHash = await bcrypt.hash(req.body.newPassword, 12);
+  const user = await req.app.locals.adminAuthRepository.updatePassword(req.user._id, passwordHash);
+  if (!user) throw new HttpError(401, "Your session is no longer valid. Please sign in again.");
+  issueSession(res, user);
   res.json({ ok: true });
 }));
 
