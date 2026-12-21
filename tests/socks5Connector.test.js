@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, it } from "node:test";
@@ -294,9 +295,10 @@ describe("SOCKS5 Tedious socket connector", () => {
     await supervisor.stop();
   });
 
-  it("passes the runtime auth key through a pipe, not CLI arguments or child environment", async () => {
+  it("passes the runtime auth key through an ephemeral file, not CLI arguments or child environment", async () => {
     const calls = [];
     let receivedAuth = "";
+    let authFilePath = "";
     const supervisor = new TailscaleSupervisor({
       config: {
         authKey: "test-only-auth-material",
@@ -313,15 +315,15 @@ describe("SOCKS5 Tedious socket connector", () => {
       spawnCli: (_binary, args, options) => {
         const stdout = new PassThrough();
         const stderr = new PassThrough();
-        const stdio = [null, stdout, stderr];
-        if (options.stdio.length > 3) {
-          stdio[3] = new PassThrough();
-          stdio[3].on("data", (chunk) => { receivedAuth += chunk.toString(); });
+        const authFlag = args.find((arg) => arg.startsWith("--auth-key=file:"));
+        if (authFlag) {
+          authFilePath = authFlag.slice("--auth-key=file:".length);
+          receivedAuth = readFileSync(authFilePath, "utf8");
         }
         const child = new EventEmitter();
         child.stdout = stdout;
         child.stderr = stderr;
-        child.stdio = stdio;
+        child.stdio = [null, stdout, stderr];
         child.kill = () => {};
         calls.push({ args, env: options.env });
         setImmediate(() => {
@@ -336,7 +338,8 @@ describe("SOCKS5 Tedious socket connector", () => {
 
     await supervisor.authenticate();
     assert.equal(receivedAuth, "test-only-auth-material");
-    assert.ok(calls[0].args.includes("--auth-key=file:/proc/self/fd/3"));
+    assert.ok(authFilePath && !existsSync(authFilePath));
+    assert.ok(calls[0].args.some((arg) => arg.startsWith("--auth-key=file:")));
     assert.ok(calls.every(({ args }) => !args.some((arg) => arg.includes("test-only-auth-material"))));
     assert.equal(calls[0].env.TAILSCALE_AUTH_KEY, undefined);
   });

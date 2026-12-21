@@ -1,6 +1,10 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { tailscaleStatus } from "./tailscaleStatus.js";
+import { sanitizeLogText } from "../utils/safeStartupError.js";
 
 export function tailscaleEnabled(source = process.env) {
   return /^(1|true|yes|on)$/i.test(String(source.TAILSCALE_ENABLED || "").trim());
@@ -41,8 +45,9 @@ export function assertSafeSupervisorConfig(config) {
 }
 
 function safeErrorMessage(error, secret) {
-  const message = String(error?.message || "Unknown Tailscale error.");
-  return secret ? message.split(secret).join("[redacted]") : message;
+  let message = String(error?.message || "Unknown Tailscale error.");
+  if (secret) message = message.split(secret).join("[redacted]");
+  return sanitizeLogText(message);
 }
 
 export function waitForLoopbackTcp({ host, port, timeoutMs = 15_000, intervalMs = 100, spawnSocket = net.createConnection }) {
@@ -78,18 +83,17 @@ export function waitForLoopbackTcp({ host, port, timeoutMs = 15_000, intervalMs 
   });
 }
 
-function runCli(binary, args, timeoutMs, secretInput = null, spawnCli = spawn) {
+function runCli(binary, args, timeoutMs, secretToRedact = null, spawnCli = spawn) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let child;
     let stdout = "";
+    let stderr = "";
     try {
       const childEnv = { ...process.env };
       delete childEnv.TAILSCALE_AUTH_KEY;
       child = spawnCli(binary, args, {
-        stdio: secretInput === null
-          ? ["ignore", "pipe", "pipe"]
-          : ["ignore", "pipe", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe"],
         env: childEnv,
         windowsHide: true,
       });
@@ -101,23 +105,16 @@ function runCli(binary, args, timeoutMs, secretInput = null, spawnCli = spawn) {
     child.stdout?.on("data", (chunk) => {
       stdout += chunk;
     });
-    child.stderr?.resume();
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.slice(0, 4096 - stderr.length);
+    });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       child.kill("SIGKILL");
       reject(new Error("Tailscale CLI command timed out."));
     }, timeoutMs);
-    if (secretInput !== null) {
-      child.stdio[3].once("error", () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        child.kill("SIGTERM");
-        reject(new Error("Tailscale authentication material could not be delivered to the CLI."));
-      });
-      child.stdio[3].end(secretInput);
-    }
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
@@ -128,8 +125,13 @@ function runCli(binary, args, timeoutMs, secretInput = null, spawnCli = spawn) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`Tailscale CLI command failed${signal ? ` (${signal})` : ` (exit ${code})`}.`));
+      if (code === 0) {
+        resolve(stdout);
+        return;
+      }
+      const cleanStderr = safeErrorMessage({ message: stderr.trim() }, secretToRedact).replace(/\s+/g, " ").slice(0, 500);
+      const detail = stderr.trim() ? `: ${cleanStderr}` : "";
+      reject(new Error(`Tailscale CLI command failed${signal ? ` (${signal})` : ` (exit ${code})`}${detail}`));
     });
   });
 }
@@ -167,27 +169,42 @@ export class TailscaleSupervisor {
       await this.authenticateAction();
       return;
     }
-    await runCli(
-      this.config.tailscaleBinary,
-      [
-        `--socket=${this.config.socketPath}`,
-        "up",
-        "--auth-key=file:/proc/self/fd/3",
-        "--reset",
-        `--hostname=${this.config.hostname}`,
-        "--accept-dns=false",
-        "--accept-routes=false",
-        "--shields-up=true",
-      ],
-      this.config.timeoutMs,
-      this.config.authKey,
-      this.spawnCli,
-    );
+    // Use an ephemeral 0600 file rather than /proc/self/fd/3 because Node's spawn pipe fd
+    // is an AF_UNIX socketpair on Linux, which fails open("/proc/self/fd/3") with ENXIO.
+    const authDir = mkdtempSync(join(tmpdir(), "ts-auth-"));
+    const authFile = join(authDir, "auth-key");
+    try {
+      chmodSync(authDir, 0o700);
+      writeFileSync(authFile, this.config.authKey, { encoding: "utf8", mode: 0o600 });
+      chmodSync(authFile, 0o600);
+      await runCli(
+        this.config.tailscaleBinary,
+        [
+          `--socket=${this.config.socketPath}`,
+          "up",
+          `--auth-key=file:${authFile}`,
+          "--reset",
+          `--hostname=${this.config.hostname}`,
+          "--accept-dns=false",
+          "--accept-routes=false",
+          "--shields-up=true",
+        ],
+        this.config.timeoutMs,
+        this.config.authKey,
+        this.spawnCli,
+      );
+    } finally {
+      try {
+        rmSync(authDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of ephemeral auth key directory.
+      }
+    }
     const status = await runCli(
       this.config.tailscaleBinary,
       [`--socket=${this.config.socketPath}`, "status", "--json"],
       this.config.timeoutMs,
-      null,
+      this.config.authKey,
       this.spawnCli,
     );
     let parsed;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { describe, it } from "node:test";
 import app from "../server/src/app.js";
@@ -158,6 +159,71 @@ describe("bounded Tailscale startup retries", () => {
     await shutdown;
     assert.equal(daemon.signalCode, "SIGTERM");
     assert.equal(supervisor.daemon, null);
+  });
+
+  it("delivers auth key via ephemeral file and cleans it up on success and failure", async () => {
+    let capturedAuthFile = "";
+    let capturedArgs = [];
+    let capturedEnvHasKey = true;
+    const spawnCliSuccess = (_binary, args, options) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stdout.setEncoding = () => {};
+      child.stderr = new EventEmitter();
+      child.stderr.setEncoding = () => {};
+      child.kill = () => true;
+      if (args.includes("up")) {
+        capturedArgs = args;
+        capturedEnvHasKey = "TAILSCALE_AUTH_KEY" in (options.env || {});
+        const flag = args.find((arg) => arg.startsWith("--auth-key=file:"));
+        assert.ok(flag, "expected --auth-key=file:<path>");
+        capturedAuthFile = flag.slice("--auth-key=file:".length);
+        assert.equal(readFileSync(capturedAuthFile, "utf8"), "tskey-auth-test-secret-123");
+      }
+      setImmediate(() => {
+        if (args.includes("status")) {
+          child.stdout.emit("data", JSON.stringify({ BackendState: "Running", Self: { Online: true } }));
+        }
+        child.emit("exit", 0, null);
+      });
+      return child;
+    };
+
+    const supervisor = new TailscaleSupervisor({
+      config: { ...supervisorConfig(), authKey: "tskey-auth-test-secret-123" },
+      spawnCli: spawnCliSuccess,
+    });
+    await supervisor.authenticate();
+    assert.equal(capturedEnvHasKey, false);
+    assert.equal(capturedArgs.some((arg) => arg.includes("tskey-auth-test-secret-123")), false);
+    assert.equal(existsSync(capturedAuthFile), false);
+
+    let failedAuthFile = "";
+    const spawnCliFail = (_binary, args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stdout.setEncoding = () => {};
+      child.stderr = new EventEmitter();
+      child.stderr.setEncoding = () => {};
+      child.kill = () => true;
+      const flag = args.find((arg) => arg.startsWith("--auth-key=file:"));
+      failedAuthFile = flag.slice("--auth-key=file:".length);
+      setImmediate(() => {
+        child.stderr.emit("data", "backend error for key tskey-auth-test-secret-123");
+        child.emit("exit", 1, null);
+      });
+      return child;
+    };
+
+    const failingSupervisor = new TailscaleSupervisor({
+      config: { ...supervisorConfig(), authKey: "tskey-auth-test-secret-123" },
+      spawnCli: spawnCliFail,
+    });
+    await assert.rejects(
+      failingSupervisor.authenticate(),
+      (error) => error.message.includes("backend error for key") && !error.message.includes("tskey-auth-test-secret-123"),
+    );
+    assert.equal(existsSync(failedAuthFile), false);
   });
 });
 
