@@ -9,6 +9,7 @@ import { createGracefulShutdown } from "./services/gracefulShutdown.js";
 import { closePool as closeSigmaPool } from "./services/sqlServer.js";
 import { closeWebPool } from "./services/webDb.js";
 import { createReservationExpiryScheduler } from "./services/reservationExpiryScheduler.js";
+import { attachStartupStage } from "./utils/safeStartupError.js";
 
 export async function startApi({ port = env.port, appInstance = app } = {}) {
   let server = null;
@@ -25,11 +26,15 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
     ],
   });
 
+  let stage = "runtime-config";
   try {
     assertRuntimeConfig();
+    stage = "commerce-flags";
     assertCommerceFlagsConsistent();
+    stage = "mongodb-connect";
     await mongoose.connect(env.mongoUri);
     console.info(`MongoDB connected (${mongoose.connection.name}).`);
+    stage = "admin-auth-check";
     try {
       if (!(await adminAuthRepository.countUsers())) {
         console.warn("No admin accounts exist in AD_STYLE_ADMIN_AUTH. Provision an approved owner account with the create-admin utility.");
@@ -39,6 +44,7 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
       console.error("Admin authentication SQL is unavailable; admin authentication and protected admin routes will fail closed.");
     }
 
+    stage = "http-listen";
     server = appInstance.listen(port, () => console.info(`AD STYLE admin API listening on http://localhost:${port}`));
     await new Promise((resolve, reject) => {
       const onListening = () => {
@@ -54,6 +60,7 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
       if (server.listening) onListening();
     });
 
+    stage = "reservation-scheduler";
     if (customerCommerceSqlEnabled()) {
       stopReservationExpiry = createReservationExpiryScheduler({
         expireDue: (now) => customerCommerceSql.expireDueReservations(now),
@@ -61,10 +68,13 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
     }
     return { server, shutdown };
   } catch (error) {
+    attachStartupStage(error, stage);
     try {
       await shutdown();
     } catch (shutdownError) {
-      throw new AggregateError([error, shutdownError], "API startup failed and cleanup was incomplete.");
+      const aggregate = new AggregateError([error, shutdownError], "API startup failed and cleanup was incomplete.");
+      attachStartupStage(aggregate, stage);
+      throw aggregate;
     }
     throw error;
   }
