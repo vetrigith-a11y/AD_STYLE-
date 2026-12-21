@@ -56,10 +56,15 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
     const webpSource = source.replace(/\.(jpg|jpeg|png)$/i, ".webp");
     const webpAbsolute = fileOfWebPath(webpSource);
     const absolute = webpAbsolute && existsSync(webpAbsolute) ? webpAbsolute : fileOfWebPath(source);
-    if (!absolute) return res.sendStatus(404);
+    if (!absolute || !existsSync(absolute)) return res.sendStatus(404);
     res.set("Cache-Control", "public, max-age=3600");
     return res.sendFile(absolute, (error) => {
-      if (error) next(error);
+      if (!error) return;
+      if (error.code === "ENOENT") {
+        if (!res.headersSent) res.sendStatus(404);
+        return;
+      }
+      next(error);
     });
   } catch (error) {
     fail(res, error, next);
@@ -73,11 +78,16 @@ router.get("/models/:websiteId.glb", async (req, res, next) => {
     const product = (await listVisibleProducts()).find((item) => item.id === websiteId);
     const modelUrl = product?.model3d?.validated ? product.model3d.glbUrl : "";
     const absolute = fileOfWebPath(modelUrl);
-    if (!absolute) return res.sendStatus(404);
+    if (!absolute || !existsSync(absolute)) return res.sendStatus(404);
     res.set("Cache-Control", "public, max-age=3600");
     res.set("X-Content-Type-Options", "nosniff");
     return res.type("model/gltf-binary").sendFile(absolute, (error) => {
-      if (error) next(error);
+      if (!error) return;
+      if (error.code === "ENOENT") {
+        if (!res.headersSent) res.sendStatus(404);
+        return;
+      }
+      next(error);
     });
   } catch (error) {
     fail(res, error, next);
