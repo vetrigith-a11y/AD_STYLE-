@@ -1,6 +1,7 @@
 import net from "node:net";
 import { createSocks5Connector } from "../services/socks5Connector.js";
 import { tailscaleStatus } from "../services/tailscaleStatus.js";
+import { applySqlCa } from "./sqlTlsCa.js";
 
 const enabledValue = (value) => /^(1|true|yes|on)$/i.test(String(value || "").trim());
 
@@ -33,6 +34,7 @@ function validDestination(value) {
 }
 
 export function withTailscaleConnector(config, label) {
+  applySqlCa(config);
   if (!tailscaleSqlEnabled()) return config;
 
   const proxy = tailscaleProxyConfig();

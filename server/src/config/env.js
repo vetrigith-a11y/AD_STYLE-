@@ -9,6 +9,24 @@ const runningTests = process.env.NODE_ENV === "test"
 if (!runningTests) dotenv.config({ path: resolve(serverRoot, ".env"), quiet: true });
 
 const list = (value) => (value || "").split(",").map((item) => item.trim()).filter(Boolean);
+const normalizeOrigin = (value) => {
+  const trimmed = String(value || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
+};
+const originList = (value) => [...new Set(list(value).map(normalizeOrigin).filter(Boolean))];
+const parseTrustProxy = (value) => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "loopback";
+  if (/^\d+$/.test(raw)) return Number(raw);
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return raw;
+};
 const defaultAdminClientOrigins = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
@@ -23,8 +41,9 @@ export const env = {
   mongoUri: process.env.MONGODB_URI || "",
   jwtSecret: process.env.JWT_SECRET || "",
   sessionHours: Math.min(Math.max(Number(process.env.SESSION_HOURS) || 12, 1), 24 * 30),
-  clientOrigins: list(process.env.CLIENT_ORIGIN),
-  adminClientOrigins: [...new Set([...defaultAdminClientOrigins, ...list(process.env.ADMIN_CLIENT_ORIGINS)])],
+  clientOrigins: originList(process.env.CLIENT_ORIGIN),
+  adminClientOrigins: [...new Set([...defaultAdminClientOrigins, ...originList(process.env.ADMIN_CLIENT_ORIGINS)])],
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   publicUrl: (process.env.PUBLIC_URL || "").replace(/\/+$/, ""),
   googleVisionApiKey: process.env.GOOGLE_VISION_API_KEY || "",
   googleVisionWebDetectionEnabled: process.env.GOOGLE_VISION_WEB_DETECTION_ENABLED === "true",
@@ -49,7 +68,12 @@ export function assertRuntimeConfig() {
   const problems = [];
   if (!env.mongoUri) problems.push("MONGODB_URI is not set.");
   if (env.jwtSecret.length < 32) problems.push("JWT_SECRET must be a random string of at least 32 characters.");
+  if (env.customerCookieSameSite === "none" && !env.cookieSecure) {
+    problems.push("CUSTOMER_COOKIE_SAMESITE=none requires COOKIE_SECURE=true.");
+  }
   if (problems.length) {
     throw new Error(`Invalid server configuration (server/.env):\n  - ${problems.join("\n  - ")}`);
   }
 }
+
+export { normalizeOrigin, originList, parseTrustProxy };

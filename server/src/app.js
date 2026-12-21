@@ -15,6 +15,7 @@ import authRouter from "./routes/auth.js";
 import categoriesRouter from "./routes/categories.js";
 import customersRouter from "./routes/customers.js";
 import dashboardRouter from "./routes/dashboard.js";
+import diagnosticsRouter from "./routes/diagnostics.js";
 import inventoryRouter from "./routes/inventory.js";
 import { banners, coupons, reviews } from "./routes/marketing.js";
 import ordersRouter from "./routes/orders.js";
@@ -29,7 +30,7 @@ import websiteProductsRouter from "./routes/websiteProducts.js";
 const app = express();
 app.locals.adminAuthRepository = adminAuthRepository;
 app.disable("x-powered-by");
-app.set("trust proxy", "loopback");
+app.set("trust proxy", env.trustProxy);
 
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" }, // the storefront displays uploaded images
@@ -115,6 +116,7 @@ admin.use(sameOriginWrites);
 admin.use("/auth", authRouter);
 admin.use(requireAuth);
 admin.use("/dashboard", dashboardRouter);
+admin.use("/diagnostics", diagnosticsRouter);
 admin.use("/products", productsRouter);
 admin.use("/categories", categoriesRouter);
 admin.use("/orders", ordersRouter);
