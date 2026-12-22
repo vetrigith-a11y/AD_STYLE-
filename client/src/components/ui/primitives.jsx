@@ -11,10 +11,10 @@ export function GlassCard({ as: Tag = "section", className, children, hover = fa
   const MotionTag = motion[Tag] || motion.section;
   return (
     <MotionTag
-      initial={{ opacity: 0, y: 14 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay, ease: [0.22, 1, 0.36, 1] }}
-      whileHover={hover ? { y: -4, transition: { duration: 0.25 } } : undefined}
+      transition={{ duration: 0.2, delay: Math.min(delay, 0.08), ease: [0.22, 1, 0.36, 1] }}
+      whileHover={hover ? { y: -3, transition: { duration: 0.16 } } : undefined}
       className={cx("glass sheen rounded-3xl", className)}
       {...props}
     >
@@ -44,7 +44,7 @@ export function CardHeader({ title, subtitle, icon: Icon, actions, className }) 
 
 export function PageHeader({ title, subtitle, actions }) {
   return (
-    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35 }} className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }} className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
         <h1 className="font-display text-3xl font-semibold tracking-tight text-ink sm:text-[2.1rem]">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-ink-2">{subtitle}</p>}

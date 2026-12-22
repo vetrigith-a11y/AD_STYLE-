@@ -2,21 +2,58 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "./api.js";
 
+const API_CACHE = new Map();
+const API_CACHE_MAX = 60;
+const API_CACHE_FRESH_MS = 30000;
+
+function readCache(key) {
+  const hit = API_CACHE.get(key);
+  return hit || null;
+}
+
+function writeCache(key, data) {
+  if (API_CACHE.size >= API_CACHE_MAX && !API_CACHE.has(key)) {
+    const oldest = API_CACHE.keys().next().value;
+    if (oldest !== undefined) API_CACHE.delete(oldest);
+  }
+  API_CACHE.set(key, { data, updatedAt: new Date() });
+}
+
 /**
  * Fetches `path` with `params` and refetches when either changes.
- * Keeps previous data while reloading so tables don't flash.
+ * Uses a lightweight in-memory cache so revisiting tabs/pages renders instantly
+ * while refreshing stale data silently in the background.
  */
 export function useApi(path, params, { refreshMs = 0 } = {}) {
-  const [state, setState] = useState({ data: null, error: null, loading: Boolean(path), updatedAt: null });
   const key = path ? `${path}?${JSON.stringify(params || {})}` : null;
+  const cached = key ? readCache(key) : null;
+  const [state, setState] = useState(() => (
+    cached
+      ? { data: cached.data, error: null, loading: false, updatedAt: cached.updatedAt }
+      : { data: null, error: null, loading: Boolean(path), updatedAt: null }
+  ));
   const latest = useRef(0);
 
-  const load = useCallback(async ({ silent = false } = {}) => {
+  const load = useCallback(async ({ silent = false, force = false } = {}) => {
     if (!key) return;
+    const hit = !force ? readCache(key) : null;
+    if (hit && !force && Date.now() - hit.updatedAt.getTime() < API_CACHE_FRESH_MS) {
+      setState({ data: hit.data, error: null, loading: false, updatedAt: hit.updatedAt });
+      return;
+    }
     const id = ++latest.current;
-    if (!silent) setState((current) => ({ ...current, loading: true, error: null }));
+    if (!silent) {
+      setState((current) => (
+        current.data
+          ? { ...current, loading: true, error: null }
+          : hit
+            ? { data: hit.data, error: null, loading: true, updatedAt: hit.updatedAt }
+            : { ...current, loading: true, error: null }
+      ));
+    }
     try {
       const data = await api.get(path, params);
+      writeCache(key, data);
       if (id === latest.current) setState({ data, error: null, loading: false, updatedAt: new Date() });
     } catch (error) {
       // A failed background refresh keeps the last good data on screen.
@@ -26,25 +63,35 @@ export function useApi(path, params, { refreshMs = 0 } = {}) {
   }, [key]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!key) {
+      setState({ data: null, error: null, loading: false, updatedAt: null });
+      return;
+    }
+    const hit = readCache(key);
+    if (hit) setState({ data: hit.data, error: null, loading: false, updatedAt: hit.updatedAt });
+    load({ silent: Boolean(hit) });
+  }, [key, load]);
 
   // Auto-refresh in the background while the tab is visible; refresh at once when it becomes visible again.
   useEffect(() => {
     if (!refreshMs || !key) return undefined;
-    const tick = () => { if (document.visibilityState === "visible") load({ silent: true }); };
+    const tick = () => { if (document.visibilityState === "visible") load({ silent: true, force: true }); };
     const timer = setInterval(tick, refreshMs);
     document.addEventListener("visibilitychange", tick);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, [refreshMs, key, load]);
 
-  const setData = useCallback((updater) => setState((current) => ({ ...current, data: typeof updater === "function" ? updater(current.data) : updater })), []);
-  const reload = useCallback(() => load(), [load]);
+  const setData = useCallback((updater) => setState((current) => {
+    const next = typeof updater === "function" ? updater(current.data) : updater;
+    if (key && next !== null && next !== undefined) writeCache(key, next);
+    return { ...current, data: next };
+  }), [key]);
+  const reload = useCallback(() => load({ force: true }), [load]);
   return { ...state, reload, setData };
 }
 
 /** How often live dashboards refresh themselves. */
-export const LIVE_REFRESH_MS = 30000;
+export const LIVE_REFRESH_MS = 120000;
 
 /** Debounced value. */
 export function useDebounced(value, delay = 300) {

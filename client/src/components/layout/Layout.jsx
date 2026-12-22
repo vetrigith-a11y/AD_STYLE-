@@ -44,7 +44,7 @@ function Shell() {
       <main className={cx("min-w-0 px-4 pb-10 pt-4 transition-[padding] duration-300 sm:px-6 lg:pr-8 lg:pt-6", collapsed ? "lg:pl-[128px]" : "lg:pl-[312px]")}>
         <div className="mx-auto max-w-[1500px]">
           <Header onMenu={() => setDrawer(true)} />
-          <motion.div key={location.pathname} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, ease: "easeOut" }}>
+          <motion.div key={location.pathname} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16, ease: "easeOut" }}>
             <Outlet />
           </motion.div>
         </div>

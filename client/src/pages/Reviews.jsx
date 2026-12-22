@@ -29,6 +29,7 @@ export default function Reviews() {
   const [reply, setReply] = useState("");
   const [toDelete, setToDelete] = useState(null);
   const canWrite = can("reviews:write");
+  const sqlUnavailable = error?.status === 503;
   const counts = data?.counts || {};
 
   const update = async (review, patch, message) => {
@@ -71,7 +72,9 @@ export default function Reviews() {
         <SearchInput value={searchText} onChange={setSearchText} placeholder="Search reviews…" className="w-full sm:w-64" />
       </div>
 
-      {error ? <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard> : !data ? (
+      {sqlUnavailable ? (
+        <GlassCard><EmptyState icon={MessageSquareQuote} title="Reviews SQL setup pending" description="The SQL review repository is not enabled yet. Once ProductReviews permissions are granted on AD_STYLE_WEBSITE, customer reviews can be moderated here." action={<Button size="sm" onClick={reload}>Check again</Button>} /></GlassCard>
+      ) : error ? <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard> : !data ? (
         <div className="space-y-4">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-36 rounded-3xl" />)}</div>
       ) : data.items.length === 0 ? (
         <GlassCard>

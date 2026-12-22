@@ -82,6 +82,7 @@ export default function Banners() {
   const [previewing, setPreviewing] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const canWrite = can("marketing:write");
+  const sqlUnavailable = error?.status === 503;
   const banners = data?.banners || [];
 
   const move = async (index, delta) => {
@@ -121,8 +122,10 @@ export default function Banners() {
 
   return (
     <div>
-      <PageHeader title="Banners" subtitle="Homepage hero banners, shown on the storefront in this order." actions={canWrite && <Button variant="primary" icon={Plus} onClick={() => setEditing({})}>Add banner</Button>} />
-      {error ? <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard> : !data ? (
+      <PageHeader title="Banners" subtitle="Homepage hero banners, shown on the storefront in this order." actions={canWrite && !sqlUnavailable && <Button variant="primary" icon={Plus} onClick={() => setEditing({})}>Add banner</Button>} />
+      {sqlUnavailable ? (
+        <GlassCard><EmptyState icon={ImageIcon} title="Banners SQL setup pending" description="The SQL banner repository is not enabled yet. Once StoreBanners permissions are granted on AD_STYLE_WEBSITE, homepage banners can be managed here." action={<Button size="sm" onClick={reload}>Check again</Button>} /></GlassCard>
+      ) : error ? <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard> : !data ? (
         <div className="space-y-4">{[1, 2].map((i) => <Skeleton key={i} className="h-40 rounded-3xl" />)}</div>
       ) : banners.length === 0 ? (
         <GlassCard><EmptyState icon={ImageIcon} title="No banners yet" description="Upload a homepage banner with a title, description and button link. Preview it before publishing." action={canWrite && <Button variant="primary" icon={Plus} onClick={() => setEditing({})}>Add banner</Button>} /></GlassCard>

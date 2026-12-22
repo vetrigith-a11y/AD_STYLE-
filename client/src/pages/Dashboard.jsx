@@ -19,7 +19,7 @@ export default function Dashboard() {
     <div className="space-y-5">
       <p className="flex items-center gap-2 text-[11px] text-ink-3" aria-live="polite">
         <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-ok opacity-60" /><span className="relative inline-flex size-2 rounded-full bg-ok" /></span>
-        Live · updates every 30 seconds{updatedAt && ` · last updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit" })}`}
+        Live · updates every 2 minutes{updatedAt && ` · last updated ${updatedAt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit" })}`}
       </p>
       {error && !data ? (
         <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard>
