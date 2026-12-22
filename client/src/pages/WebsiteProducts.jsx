@@ -1,5 +1,6 @@
 import { Box, Check, Eye, EyeOff, ExternalLink, Globe, Info, Loader2, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
 import ImageUploader from "../components/ui/ImageUploader.jsx";
 import {
@@ -806,10 +807,19 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
 export default function WebsiteProducts() {
   const toast = useToast();
   const { can } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [filter, setFilter] = useState("any");
   const [category, setCategory] = useState("");
   const [editing, setEditing] = useState(null);
   const { data, error, reload } = useApi("/website-products", { website: filter, websiteCategory: category || undefined, limit: 300 });
+
+  useEffect(() => {
+    const editParam = searchParams.get("edit");
+    if (editParam) {
+      setEditing(editParam);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const quick = async (product, patch, message) => {
     try {
