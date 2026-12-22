@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { can } from "../middleware/auth.js";
 import { adminAuthRepository } from "../services/adminAuthRepository.js";
+import { commerceSqlEnabled, getCommercePool } from "../services/commerceSql.js";
 import * as sigma from "../services/sigma.js";
 import { getWebPool } from "../services/webDb.js";
 import { asyncHandler } from "../utils/http.js";
@@ -38,9 +39,22 @@ router.get("/sql", can("settings:write"), asyncHandler(async (req, res) => {
     checks.adminAuth = { status: "unavailable" };
   }
 
+  if (!commerceSqlEnabled()) {
+    checks.commerce = { status: "disabled" };
+  } else {
+    try {
+      const pool = await getCommercePool();
+      const result = await pool.request().query("SELECT DB_NAME() AS db");
+      checks.commerce = { status: "connected", database: result.recordset?.[0]?.db || "commerce" };
+    } catch {
+      checks.commerce = { status: "unavailable" };
+    }
+  }
+
   const ok = checks.sigma.status === "connected"
     && checks.website.status === "connected"
-    && checks.adminAuth.status === "connected";
+    && checks.adminAuth.status === "connected"
+    && (!commerceSqlEnabled() || checks.commerce.status === "connected");
 
   res.status(ok ? 200 : 503).json({ ok, checks });
 }));

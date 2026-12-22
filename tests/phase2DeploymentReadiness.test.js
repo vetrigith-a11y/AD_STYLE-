@@ -170,6 +170,7 @@ describe("authenticated SQL diagnostics endpoint", () => {
     assert.equal(body.checks.sigma.readOnly, true);
     assert.equal(body.checks.website.status, "unavailable");
     assert.equal(body.checks.adminAuth.status, "connected");
+    assert.equal(body.checks.commerce.status, "disabled");
     const serialized = JSON.stringify(body);
     assert.doesNotMatch(serialized, /password|secret|100\.99|footwear|stack|Error/i);
   });

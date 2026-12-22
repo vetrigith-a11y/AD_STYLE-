@@ -394,6 +394,10 @@ export function createCustomerCommerceSqlService({
       return repositories.analytics.salesByRanges(ranges);
     },
 
+    salesDailyReport(options) {
+      return repositories.analytics.salesDailyReport(options);
+    },
+
     categoryPerformance(options) {
       return repositories.analytics.categoryPerformance(options);
     },

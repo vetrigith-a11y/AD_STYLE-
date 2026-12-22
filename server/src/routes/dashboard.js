@@ -4,6 +4,7 @@ import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 import { validate } from "../middleware/validate.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { stockSummary as sigmaStockSummary } from "../services/sigma.js";
 import { HttpError, asyncHandler } from "../utils/http.js";
 
 const router = Router();
@@ -12,8 +13,29 @@ router.use(requireCommerceSql);
 export const TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Kolkata";
 const DAY = 86400000;
 
-router.get("/summary", (_req, res) => res.status(503).json({
-  error: "Customer dashboard aggregates are unavailable until their SQL repository is complete.",
+function monthLabel(date) {
+  return date.toLocaleString("en-IN", { month: "long", timeZone: "UTC" });
+}
+
+function pctChange(current, previous) {
+  if (!previous) return current > 0 ? 100 : null;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
+router.get("/summary", asyncHandler(async (_req, res) => {
+  if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
+  const now = new Date();
+  const currentFrom = new Date(now.getTime() - 30 * DAY);
+  const previousFrom = new Date(now.getTime() - 60 * DAY);
+  const summary = await customerCommerceSql.dashboardSummary({ currentFrom, previousFrom, now });
+  res.json({
+    periodDays: 30,
+    ...summary,
+    changes: {
+      revenue: pctChange(summary.orders.currentRevenue, summary.orders.previousRevenue),
+      orders: pctChange(summary.orders.currentOrders, summary.orders.previousOrders),
+    },
+  });
 }));
 
 const RANGES = {
@@ -201,8 +223,86 @@ router.get("/low-stock", asyncHandler(async (req, res) => {
   res.json({ items: result.items });
 }));
 
-router.get("/overview", (_req, res) => res.status(503).json({
-  error: "The combined overview is unavailable until SQL-only customer metrics are implemented.",
+router.get("/overview", asyncHandler(async (_req, res) => {
+  if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
+  const today = localToday();
+  const thisMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const lastMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+  const prevMonthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 2, 1));
+  const todayKey = iso(today);
+  const nextDayKey = nextBucketKey("daily", todayKey);
+  const thisKey = iso(thisMonthStart).slice(0, 7);
+  const lastKey = iso(lastMonthStart).slice(0, 7);
+  const prevKey = iso(prevMonthStart).slice(0, 7);
+  const thisEndKey = nextBucketKey("monthly", thisKey);
+  const lastMonthEndDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
+  const prevMonthEndDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 0));
+
+  const [rangeRows, summary, recentPage, stock] = await Promise.all([
+    customerCommerceSql.salesByRanges([
+      { key: "today", start: zonedMidnight(todayKey), end: zonedMidnight(nextDayKey) },
+      { key: "this", start: zonedMidnight(thisKey), end: zonedMidnight(thisEndKey) },
+      { key: "last", start: zonedMidnight(lastKey), end: zonedMidnight(thisKey) },
+      { key: "prev", start: zonedMidnight(prevKey), end: zonedMidnight(lastKey) },
+    ]),
+    customerCommerceSql.dashboardSummary({
+      currentFrom: zonedMidnight(lastKey),
+      previousFrom: zonedMidnight(prevKey),
+      now: new Date(),
+    }),
+    customerCommerceSql.listAdminOrders({ sort: "newest", page: 1, limit: 8 }),
+    sigmaStockSummary(5).catch(() => null),
+  ]);
+
+  const byKey = new Map(rangeRows.map((row) => [row.key, row]));
+  const onlineStats = (key) => ({
+    revenue: Number(byKey.get(key)?.revenue || 0),
+    orders: Number(byKey.get(key)?.orders || 0),
+  });
+  const todayOnline = onlineStats("today");
+  const thisOnline = onlineStats("this");
+  const lastOnline = onlineStats("last");
+  const prevOnline = onlineStats("prev");
+
+  res.json({
+    offlineAvailable: false,
+    todayRevenue: { online: todayOnline, offline: null, total: todayOnline },
+    thisMonth: {
+      label: monthLabel(thisMonthStart),
+      from: iso(thisMonthStart),
+      to: todayKey,
+      online: thisOnline,
+      offline: null,
+      total: thisOnline,
+    },
+    lastMonth: {
+      label: monthLabel(lastMonthStart),
+      from: iso(lastMonthStart),
+      to: iso(lastMonthEndDate),
+      compareTo: monthLabel(prevMonthStart),
+      compareToRange: { from: iso(prevMonthStart), to: iso(prevMonthEndDate) },
+      change: {
+        revenue: pctChange(lastOnline.revenue, prevOnline.revenue),
+        orders: pctChange(lastOnline.orders, prevOnline.orders),
+      },
+      online: lastOnline,
+      offline: null,
+      total: lastOnline,
+    },
+    pendingOnline: Number(summary?.orders?.pendingOrders || 0),
+    stock,
+    recent: (recentPage?.items || []).map((order) => ({
+      id: order._id,
+      channel: "online",
+      ref: order.orderNumber,
+      customer: order.customerSnapshot?.name || "Customer",
+      product: order.items?.[0]?.name || "",
+      more: Math.max((order.items?.length || 0) - 1, 0),
+      date: order.createdAt,
+      amount: Number(order.total || 0),
+      status: order.status,
+    })),
+  });
 }));
 
 export default router;

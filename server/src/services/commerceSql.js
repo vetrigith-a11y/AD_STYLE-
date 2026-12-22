@@ -1,9 +1,11 @@
 import sql from "mssql";
+import { assertSafeSqlTls, withTailscaleConnector } from "../config/tailscaleSql.js";
 
 const BLOCKED_DATABASES = new Set([
   "AD_STYLE_COMMERCE_TEST",
   "AD_STYLE_ADMIN_AUTH",
   "AD_STYLES2026",
+  "AD_SS",
 ]);
 
 export function commerceSqlEnabled(source = process.env) {
@@ -34,7 +36,7 @@ export function commerceSqlConnectionConfig(source = process.env) {
     throw new Error(`Commerce SQL refuses the protected database ${database}.`);
   }
 
-  return {
+  const config = {
     server,
     port,
     database,
@@ -44,12 +46,15 @@ export function commerceSqlConnectionConfig(source = process.env) {
       encrypt: source.COMMERCE_SQL_ENCRYPT === undefined ? true : /^(1|true|yes)$/i.test(source.COMMERCE_SQL_ENCRYPT),
       trustServerCertificate: /^(1|true|yes)$/i.test(source.COMMERCE_SQL_TRUST_SERVER_CERTIFICATE || ""),
       instanceName: port ? undefined : instanceName,
+      serverName: String(source.COMMERCE_SQL_TLS_SERVER_NAME || "").trim() || undefined,
       appName: "AD STYLE commerce repository",
     },
     pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
     connectionTimeout: 15_000,
     requestTimeout: 30_000,
   };
+  assertSafeSqlTls(config, "Commerce");
+  return withTailscaleConnector(config, "Commerce");
 }
 
 let poolPromise;
