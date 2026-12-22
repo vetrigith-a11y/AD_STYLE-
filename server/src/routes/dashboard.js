@@ -5,6 +5,12 @@ import { validate } from "../middleware/validate.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import { stockSummary as sigmaStockSummary } from "../services/sigma.js";
+import {
+  isSigmaUnavailable,
+  offlineOverviewRanges,
+  offlineRecentBills,
+  offlineSeries,
+} from "../services/sigmaOfflineSales.js";
 import { HttpError, asyncHandler } from "../utils/http.js";
 
 const router = Router();
@@ -117,42 +123,65 @@ function buckets(range) {
   return result;
 }
 
+const RANGE_UNITS = { daily: "day", weekly: "week", monthly: "month", yearly: "year" };
+const round2 = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
 router.get("/sales", validate(z.object({
   range: z.enum(["daily", "weekly", "monthly", "yearly"]).default("monthly"),
 }).passthrough(), "query"), asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
   const { range } = req.q;
   const list = buckets(range);
-  const rows = await customerCommerceSql.salesByRanges(list.map(({ key }) => ({
-    key,
-    start: zonedMidnight(key),
-    end: zonedMidnight(nextBucketKey(range, key)),
-  })));
+  const since = range === "monthly" ? `${list[0].key}-01` : range === "yearly" ? `${list[0].key}-01-01` : list[0].key;
+  const [rows, offlineByBucket] = await Promise.all([
+    customerCommerceSql.salesByRanges(list.map(({ key }) => ({
+      key,
+      start: zonedMidnight(key),
+      end: zonedMidnight(nextBucketKey(range, key)),
+    }))),
+    offlineSeries(RANGE_UNITS[range], since).catch((error) => {
+      if (!isSigmaUnavailable(error)) throw error;
+      return null;
+    }),
+  ]);
+  const offlineAvailable = offlineByBucket !== null;
   const byKey = new Map(rows.map((row) => [row.key, row]));
-  const series = list.map(({ key, label }) => ({
-    key,
-    label,
-    revenue: Number(byKey.get(key)?.revenue || 0),
-    orders: Number(byKey.get(key)?.orders || 0),
-    cancelled: Number(byKey.get(key)?.cancelled || 0),
-    offlineRevenue: null,
-    offlineOrders: null,
-    totalRevenue: null,
-    totalOrders: null,
-  }));
-  const sum = (field) => series.reduce((total, point) => total + point[field], 0);
+  const series = list.map(({ key, label }) => {
+    const onlineRevenue = Number(byKey.get(key)?.revenue || 0);
+    const onlineOrders = Number(byKey.get(key)?.orders || 0);
+    const offlineBucket = offlineAvailable ? (offlineByBucket[key] || { revenue: 0, orders: 0 }) : null;
+    const offlineRevenue = offlineBucket ? Number(offlineBucket.revenue || 0) : null;
+    const offlineOrders = offlineBucket ? Number(offlineBucket.orders || 0) : null;
+    return {
+      key,
+      label,
+      revenue: onlineRevenue,
+      orders: onlineOrders,
+      cancelled: Number(byKey.get(key)?.cancelled || 0),
+      offlineRevenue,
+      offlineOrders,
+      totalRevenue: offlineAvailable ? round2(onlineRevenue + offlineRevenue) : onlineRevenue,
+      totalOrders: offlineAvailable ? onlineOrders + offlineOrders : onlineOrders,
+    };
+  });
+  const sum = (field) => series.reduce((total, point) => total + Number(point[field] || 0), 0);
+  const onlineRevenueTotal = round2(sum("revenue"));
+  const onlineOrdersTotal = sum("orders");
+  const offlineRevenueTotal = offlineAvailable ? round2(sum("offlineRevenue")) : null;
+  const offlineOrdersTotal = offlineAvailable ? sum("offlineOrders") : null;
   res.json({
     range,
-    offlineAvailable: false,
+    timeZone: TIMEZONE,
+    offlineAvailable,
     series,
     totals: {
-      revenue: sum("revenue"),
-      orders: sum("orders"),
+      revenue: onlineRevenueTotal,
+      orders: onlineOrdersTotal,
       cancelled: sum("cancelled"),
-      offlineRevenue: null,
-      offlineOrders: null,
-      totalRevenue: null,
-      totalOrders: null,
+      offlineRevenue: offlineRevenueTotal,
+      offlineOrders: offlineOrdersTotal,
+      totalRevenue: offlineAvailable ? round2(onlineRevenueTotal + offlineRevenueTotal) : onlineRevenueTotal,
+      totalOrders: offlineAvailable ? onlineOrdersTotal + offlineOrdersTotal : onlineOrdersTotal,
     },
   });
 }));
@@ -238,7 +267,12 @@ router.get("/overview", asyncHandler(async (_req, res) => {
   const lastMonthEndDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
   const prevMonthEndDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 0));
 
-  const [rangeRows, summary, recentPage, stock] = await Promise.all([
+  const thisStartKey = iso(thisMonthStart);
+  const lastStartKey = iso(lastMonthStart);
+  const prevStartKey = iso(prevMonthStart);
+  const thisEndDateKey = `${thisEndKey}-01`;
+
+  const [rangeRows, summary, recentPage, stock, offlineData] = await Promise.all([
     customerCommerceSql.salesByRanges([
       { key: "today", start: zonedMidnight(todayKey), end: zonedMidnight(nextDayKey) },
       { key: "this", start: zonedMidnight(thisKey), end: zonedMidnight(thisEndKey) },
@@ -252,56 +286,98 @@ router.get("/overview", asyncHandler(async (_req, res) => {
     }),
     customerCommerceSql.listAdminOrders({ sort: "newest", page: 1, limit: 8 }),
     sigmaStockSummary(5).catch(() => null),
+    Promise.all([
+      offlineOverviewRanges([
+        { key: "today", from: todayKey, to: nextDayKey },
+        { key: "this", from: thisStartKey, to: thisEndDateKey },
+        { key: "last", from: lastStartKey, to: thisStartKey },
+        { key: "prev", from: prevStartKey, to: lastStartKey },
+      ]),
+      offlineRecentBills(8),
+    ]).catch((error) => {
+      if (!isSigmaUnavailable(error)) throw error;
+      return null;
+    }),
   ]);
 
+  const offlineAvailable = offlineData !== null;
+  const offlineRanges = offlineData?.[0] || null;
+  const offlineBills = offlineData?.[1] || [];
   const byKey = new Map(rangeRows.map((row) => [row.key, row]));
   const onlineStats = (key) => ({
     revenue: Number(byKey.get(key)?.revenue || 0),
     orders: Number(byKey.get(key)?.orders || 0),
   });
+  const offlineStats = (key) => (offlineAvailable ? (offlineRanges[key] || { revenue: 0, orders: 0 }) : null);
+  const combine = (online, offline) => (offlineAvailable ? {
+    revenue: round2(online.revenue + offline.revenue),
+    orders: online.orders + offline.orders,
+  } : online);
+
   const todayOnline = onlineStats("today");
   const thisOnline = onlineStats("this");
   const lastOnline = onlineStats("last");
   const prevOnline = onlineStats("prev");
+  const todayOffline = offlineStats("today");
+  const thisOffline = offlineStats("this");
+  const lastOffline = offlineStats("last");
+  const prevOffline = offlineStats("prev");
+  const lastTotal = combine(lastOnline, lastOffline);
+  const prevTotal = combine(prevOnline, prevOffline);
+
+  const onlineRecent = (recentPage?.items || []).map((order) => ({
+    id: order._id,
+    channel: "online",
+    ref: order.orderNumber,
+    customer: order.customerSnapshot?.name || "Customer",
+    product: order.items?.[0]?.name || "",
+    more: Math.max((order.items?.length || 0) - 1, 0),
+    date: order.createdAt,
+    amount: Number(order.total || 0),
+    status: order.status,
+  }));
+  const offlineRecent = offlineBills.map((bill) => ({
+    id: `sigma-${bill.billNo}`,
+    channel: "offline",
+    ref: bill.billNo,
+    items: bill.items,
+    date: bill.date,
+    amount: bill.amount,
+  }));
+  const recent = [...onlineRecent, ...offlineRecent]
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+    .slice(0, 8);
 
   res.json({
-    offlineAvailable: false,
-    todayRevenue: { online: todayOnline, offline: null, total: todayOnline },
+    timeZone: TIMEZONE,
+    today: todayKey,
+    offlineAvailable,
+    todayRevenue: { online: todayOnline, offline: todayOffline, total: combine(todayOnline, todayOffline) },
     thisMonth: {
       label: monthLabel(thisMonthStart),
-      from: iso(thisMonthStart),
+      from: thisStartKey,
       to: todayKey,
       online: thisOnline,
-      offline: null,
-      total: thisOnline,
+      offline: thisOffline,
+      total: combine(thisOnline, thisOffline),
     },
     lastMonth: {
       label: monthLabel(lastMonthStart),
-      from: iso(lastMonthStart),
+      from: lastStartKey,
       to: iso(lastMonthEndDate),
       compareTo: monthLabel(prevMonthStart),
-      compareToRange: { from: iso(prevMonthStart), to: iso(prevMonthEndDate) },
+      compareToRange: { from: prevStartKey, to: iso(prevMonthEndDate) },
       change: {
-        revenue: pctChange(lastOnline.revenue, prevOnline.revenue),
-        orders: pctChange(lastOnline.orders, prevOnline.orders),
+        revenue: pctChange(lastTotal.revenue, prevTotal.revenue),
+        orders: pctChange(lastTotal.orders, prevTotal.orders),
       },
       online: lastOnline,
-      offline: null,
-      total: lastOnline,
+      offline: lastOffline,
+      total: lastTotal,
     },
     pendingOnline: Number(summary?.orders?.pendingOrders || 0),
     stock,
-    recent: (recentPage?.items || []).map((order) => ({
-      id: order._id,
-      channel: "online",
-      ref: order.orderNumber,
-      customer: order.customerSnapshot?.name || "Customer",
-      product: order.items?.[0]?.name || "",
-      more: Math.max((order.items?.length || 0) - 1, 0),
-      date: order.createdAt,
-      amount: Number(order.total || 0),
-      status: order.status,
-    })),
+    recent,
   });
 }));
 

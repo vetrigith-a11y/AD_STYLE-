@@ -8,7 +8,10 @@ import { Router } from "express";
 import { z } from "zod";
 import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
+import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import * as sigma from "../services/sigma.js";
+import * as offlineSales from "../services/sigmaOfflineSales.js";
 import {
   addCode, codesForSigmaIds, deleteCode, isMissingCodesTable, isWebDbUnavailable, productsBySigmaIds, sigmaIdsForCode,
 } from "../services/webDb.js";
@@ -191,10 +194,124 @@ router.get("/stock/summary", sigmaRoute(async (_req, res) => {
   res.json(await sigma.stockSummary(await threshold()));
 }));
 
-/* ---------- business sales reports must move off MongoDB and Sigma ---------- */
-router.get("/sales/channels", businessDataUnavailable);
-router.get("/sales/daily", businessDataUnavailable);
-router.get("/sales/top-products", businessDataUnavailable);
+/* ---------- read-only Sigma offline historical sales (separate from online Commerce SQL) ---------- */
+const ymd = z.string().refine(offlineSales.isValidYmd, "Use a valid date like 2026-12-01.");
+const defaultSalesRange = () => {
+  const to = offlineSales.localTodayKey();
+  return { from: offlineSales.addDays(to, -29), to };
+};
+const salesRangeQuery = z.object({ from: ymd.optional(), to: ymd.optional() }).passthrough();
+function resolveSalesRange(q) {
+  const defaults = defaultSalesRange();
+  const from = q.from || defaults.from;
+  const to = q.to || defaults.to;
+  if (from > to) throw badRequest("The start date must be on or before the end date.");
+  return { from, to };
+}
+
+async function readOnlineSalesChannel(from, to) {
+  if (!commerceSqlEnabled()) {
+    return {
+      available: false,
+      source: "Website orders (Commerce SQL disabled)",
+      orders: 0,
+      cancelled: 0,
+      revenue: 0,
+      units: 0,
+    };
+  }
+  const start = offlineSales.zonedMidnight(from);
+  const end = offlineSales.zonedMidnight(offlineSales.addDays(to, 1));
+  try {
+    const [ranges, daily] = await Promise.all([
+      customerCommerceSql.salesByRanges([{ key: "range", start, end }]),
+      customerCommerceSql.salesDailyReport({ from: start, to: new Date(end.getTime() - 1), timeZone: offlineSales.STORE_TIMEZONE }),
+    ]);
+    const bucket = ranges[0] || { orders: 0, cancelled: 0, revenue: 0 };
+    const cancelled = Number(bucket.cancelled || 0);
+    const nonCancelledOrders = Math.max(0, Number(bucket.orders || 0) - cancelled);
+    const units = daily.reduce((sum, row) => sum + Number(row.units || 0), 0);
+    return {
+      available: true,
+      source: "Website orders (SQL Server), cancelled orders excluded",
+      orders: nonCancelledOrders,
+      cancelled,
+      revenue: Math.round((Number(bucket.revenue || 0) + Number.EPSILON) * 100) / 100,
+      units,
+    };
+  } catch (error) {
+    console.warn(`Commerce SQL unavailable for sales/channels (${error?.code || error?.name}): ${error?.message || "error"}`);
+    return {
+      available: false,
+      source: "Website orders (Commerce SQL unavailable)",
+      orders: 0,
+      cancelled: 0,
+      revenue: 0,
+      units: 0,
+    };
+  }
+}
+
+router.get("/sales/channels", validate(salesRangeQuery, "query"), sigmaRoute(async (req, res) => {
+  const { from, to } = resolveSalesRange(req.q);
+  const [online, offline] = await Promise.all([
+    readOnlineSalesChannel(from, to),
+    offlineSales.offlineSalesSummary(from, to)
+      .then((summary) => ({ available: true, ...summary }))
+      .catch((error) => {
+        if (!offlineSales.isSigmaUnavailable(error)) throw error;
+        return { available: false, error: "Sigma database unavailable" };
+      }),
+  ]);
+  if (!offline.available) {
+    return res.status(503).json({
+      error: "Sigma database unavailable. The rest of the dashboard keeps working; try again shortly.",
+      sigma: "unavailable",
+      from,
+      to,
+      timeZone: offlineSales.STORE_TIMEZONE,
+      online,
+      offline,
+      combined: { available: false, reason: "Offline (Sigma) is unavailable right now" },
+    });
+  }
+  res.json({
+    from,
+    to,
+    timeZone: offlineSales.STORE_TIMEZONE,
+    online,
+    offline,
+    // Website orders never enter Sigma, so online + offline does not double-count.
+    combined: {
+      available: true,
+      revenue: Math.round(((online.revenue + offline.netInvoiced) + Number.EPSILON) * 100) / 100,
+      orders: online.orders + offline.bills,
+    },
+  });
+}));
+
+router.get("/sales/daily", validate(salesRangeQuery, "query"), sigmaRoute(async (req, res) => {
+  const { from, to } = resolveSalesRange(req.q);
+  res.json({
+    from,
+    to,
+    timeZone: offlineSales.STORE_TIMEZONE,
+    revenueField: offlineSales.OFFLINE_REVENUE_FIELD,
+    days: await offlineSales.offlineSalesDaily(from, to),
+  });
+}));
+
+router.get("/sales/top-products", validate(salesRangeQuery.extend({
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+}), "query"), sigmaRoute(async (req, res) => {
+  const { from, to } = resolveSalesRange(req.q);
+  res.json({
+    from,
+    to,
+    timeZone: offlineSales.STORE_TIMEZONE,
+    products: await offlineSales.offlineTopProducts(from, to, req.q.limit),
+  });
+}));
 
 /* ---------- product mapping is a SQL business-data workflow ---------- */
 router.get("/mapping", businessDataUnavailable);

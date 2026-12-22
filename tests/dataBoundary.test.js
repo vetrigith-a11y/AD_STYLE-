@@ -41,12 +41,21 @@ describe("MongoDB and Sigma data boundaries", () => {
     assert.doesNotMatch(sigma, /Trans_Inventory_Finance|OtherInfo3|OtherInfo5|InclusivePrice|lastSale|offlineSales|s\.FormName\s*=\s*N'Sales'/);
   });
 
-  it("blocks Sigma sales and mapping business endpoints", async () => {
+  it("routes Sigma offline sales strictly through the read-only sales service and keeps mapping blocked", async () => {
     const routes = await source("server/src/routes/sigma.js");
-    assert.match(routes, /router\.get\("\/sales\/channels", businessDataUnavailable\)/);
-    assert.match(routes, /router\.get\("\/sales\/daily", businessDataUnavailable\)/);
-    assert.match(routes, /router\.get\("\/sales\/top-products", businessDataUnavailable\)/);
+    const offline = await source("server/src/services/sigmaOfflineSales.js");
+    const offlineCode = offline
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/[^\n]*/g, " ");
+    assert.match(routes, /from "\.\.\/services\/sigmaOfflineSales\.js"/);
+    assert.match(routes, /router\.get\("\/sales\/channels", validate\(salesRangeQuery, "query"\), sigmaRoute/);
+    assert.match(routes, /router\.get\("\/sales\/daily", validate\(salesRangeQuery, "query"\), sigmaRoute/);
+    assert.match(routes, /router\.get\("\/sales\/top-products"/);
     assert.match(routes, /router\.get\("\/mapping", businessDataUnavailable\)/);
+    assert.doesNotMatch(routes, /Order\.|Product\.|SigmaListing|SigmaProductLink/);
+    assert.match(offlineCode, /from "\.\/sqlServer\.js"/);
+    assert.doesNotMatch(offlineCode, /\bRemarks\d*|\bOtherInfo[345]|\bCostRate|\bProfit\b|\bAccount\b|\bPhone\b|\bMobile\b/i);
+    assert.doesNotMatch(offlineCode, /WHERE[\s\S]*Authendication/i);
   });
 
   it("removes historical movement fields from Sigma batch and product responses", async () => {
