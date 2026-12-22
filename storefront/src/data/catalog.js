@@ -34,7 +34,7 @@ export function srcOf(u){
   if(/^\/assets\//.test(u))return u.replace(/\.(?:jpe?g|png)$/i,'.webp');
   if(/^img\//.test(u))return '/assets/images/'+u.slice(4);
   if(/^models\//.test(u))return '/assets/models/'+u.slice(7);
-  if(u.charAt(0)==='/')return API_BASE+u;
+  if(u.charAt(0)==='/'){var full=API_BASE+u;return /\.glb$/i.test(u)&&/^\/api\/public\/website\/models\//.test(u)?full+'?v=30a23c5':full}
   return '';
 }
 
