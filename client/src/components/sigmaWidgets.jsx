@@ -8,17 +8,17 @@ import { LIVE_REFRESH_MS, useApi } from "../lib/hooks.js";
 
 const PAYMENT_LABELS = { cash: "Cash", card: "Card", gpay: "GPay", paytm: "Paytm", phonepay: "PhonePe" };
 
-/** Month ranges (store-local dates): this month = 1st to today; last month = 1st of last month to the 1st of this month (owner's rule). */
-export function monthRanges() {
-  const now = new Date();
+/** Month ranges (store-local dates): this month = 1st to today; last month = 1st to last calendar day of last month. */
+export function monthRanges(now = new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
   const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const name = (d) => d.toLocaleDateString("en-IN", { month: "long" });
   const thisStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const lastStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const lastEnd = new Date(now.getFullYear(), now.getMonth(), 0);
   return {
     this: { key: "this", label: `This month (${name(thisStart)})`, from: day(thisStart), to: day(now) },
-    last: { key: "last", label: `Last month (${name(lastStart)})`, from: day(lastStart), to: day(thisStart) },
+    last: { key: "last", label: `Last month (${name(lastStart)})`, from: day(lastStart), to: day(lastEnd) },
   };
 }
 
