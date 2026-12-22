@@ -226,13 +226,13 @@ class MockPool {
       });
       return { recordset: [] };
     }
-    if (/SELECT LineNo, VariantId, Quantity\s+FROM dbo\.CartItems/.test(statement)) {
+    if (/SELECT \[LineNo\], VariantId, Quantity\s+FROM dbo\.CartItems/.test(statement)) {
       return { recordset: [...this.cartRows] };
     }
     if (/SELECT CustomerId, UpdatedAt\s+FROM dbo\.CustomerCarts/.test(statement)) {
       return { recordset: [{ CustomerId: inputs.customerId.value, UpdatedAt: new Date("2026-01-01T00:00:00Z") }] };
     }
-    if (/SELECT LineNo, ProductId, WebsiteId, VariantId/.test(statement)) return { recordset: [] };
+    if (/SELECT \[LineNo\], ProductId, WebsiteId, VariantId/.test(statement)) return { recordset: [] };
     return { recordset: [] };
   }
 }

@@ -594,8 +594,8 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
 
   async function listCartItems(customerId, transaction) {
     const runner = transaction || await getPool();
-    const result = await query(runner, driver, `SELECT LineNo, VariantId, Quantity
-      FROM dbo.CartItems WHERE CustomerId = @customerId ORDER BY LineNo;`, {
+    const result = await query(runner, driver, `SELECT [LineNo], VariantId, Quantity
+      FROM dbo.CartItems WHERE CustomerId = @customerId ORDER BY [LineNo];`, {
       customerId: [driver.Char(24), customerId],
     });
     return (result.recordset || []).map(hydrateCartItem);
@@ -637,7 +637,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       INNER JOIN dbo.ProductVariantInventory AS v ON v.VariantId = i.VariantId
       INNER JOIN dbo.Products AS p ON p.ProductId = v.ProductId
       INNER JOIN dbo.ProductColours AS c ON c.ColourId = v.ColourId AND c.ProductId = v.ProductId
-      WHERE i.CustomerId = @customerId ORDER BY i.LineNo;`, {
+      WHERE i.CustomerId = @customerId ORDER BY i.[LineNo];`, {
       customerId: [driver.Char(24), customerId],
     });
     return (result.recordset || []).map((row) => ({
@@ -654,7 +654,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       customerId: [driver.Char(24), customerId],
     });
     for (const [lineNo, item] of items.entries()) {
-      await query(transaction, driver, `INSERT dbo.CartItems (CustomerId, LineNo, VariantId, Quantity)
+      await query(transaction, driver, `INSERT dbo.CartItems (CustomerId, [LineNo], VariantId, Quantity)
         VALUES (@customerId, @lineNo, @variantId, @quantity);`, {
         customerId: [driver.Char(24), customerId],
         lineNo: [driver.Int, lineNo],
@@ -750,10 +750,10 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     async listByOrderId(orderId, { transaction } = {}) {
       const id = requireObjectId(orderId, "Order ID");
       const runner = transaction || await getPool();
-      const result = await query(runner, driver, `SELECT i.LineNo, i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
+      const result = await query(runner, driver, `SELECT i.[LineNo], i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
           i.Name, i.Sku, i.Image, i.ColourName, i.Size, i.Quantity, i.UnitPrice, i.LineTotal, i.Category
         FROM dbo.OrderItems AS i LEFT JOIN dbo.Products AS p ON p.ProductId = i.ProductId
-        WHERE i.OrderId = @orderId ORDER BY i.LineNo;`, {
+        WHERE i.OrderId = @orderId ORDER BY i.[LineNo];`, {
         orderId: [driver.Char(24), id],
       });
       return (result.recordset || []).map(hydrateOrderItem);
@@ -1442,7 +1442,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       const quantities = stock.recordset?.[0];
       if (!quantities) throw commerceError("COMMERCE_ORDER_VARIANT_MISSING", `Inventory variant ${variantId} no longer exists.`);
       await query(tx, driver, `INSERT dbo.StockMovements (
-          VariantId, MovementType, OrderId, LineNo, IdempotencyKey, WebsiteId, ProductName, VariantSku,
+          VariantId, MovementType, OrderId, [LineNo], IdempotencyKey, WebsiteId, ProductName, VariantSku,
           ColourName, Size, QuantityDelta, BeforeQty, AfterQty, Reason, ChangedBy
         )
         VALUES (
@@ -1512,7 +1512,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
 
         for (const item of normalizedItems) {
           await query(tx, driver, `INSERT dbo.OrderItems (
-              OrderId, LineNo, ProductId, WebsiteId, VariantId, SigmaProductId, Name, Sku, Image,
+              OrderId, [LineNo], ProductId, WebsiteId, VariantId, SigmaProductId, Name, Sku, Image,
               ColourName, Size, Quantity, UnitPrice, LineTotal, Category
             )
             VALUES (
@@ -1597,11 +1597,11 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       const rows = result.recordset || [];
       if (!rows.length) return [];
       const orderFilter = bindIdList(rows.map((row) => row.OrderId), driver.Char(24), "order");
-      const itemsResult = await query(runner, driver, `SELECT i.OrderId, i.LineNo, i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
+      const itemsResult = await query(runner, driver, `SELECT i.OrderId, i.[LineNo], i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
           i.Name, i.Sku, i.Image, i.ColourName, i.Size, i.Quantity, i.UnitPrice, i.LineTotal, i.Category
         FROM dbo.OrderItems AS i LEFT JOIN dbo.Products AS p ON p.ProductId = i.ProductId
         WHERE i.OrderId IN (${orderFilter.placeholders})
-        ORDER BY i.OrderId, i.LineNo;`, orderFilter.params);
+        ORDER BY i.OrderId, i.[LineNo];`, orderFilter.params);
       const itemsByOrder = new Map(rows.map((row) => [row.OrderId, []]));
       for (const itemRow of itemsResult.recordset || []) {
         itemsByOrder.get(itemRow.OrderId)?.push(hydrateOrderItem(itemRow));
@@ -1675,11 +1675,11 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       const itemsByOrder = new Map(rows.map((row) => [row.OrderId, []]));
       if (rows.length) {
         const orderFilter = bindIdList(rows.map((row) => row.OrderId), driver.Char(24), "order");
-        const itemResult = await query(runner, driver, `SELECT i.OrderId, i.LineNo, i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
+        const itemResult = await query(runner, driver, `SELECT i.OrderId, i.[LineNo], i.ProductId, p.LegacyProductId, i.WebsiteId, i.VariantId, i.SigmaProductId,
             i.Name, i.Sku, i.Image, i.ColourName, i.Size, i.Quantity, i.UnitPrice, i.LineTotal, i.Category
           FROM dbo.OrderItems AS i LEFT JOIN dbo.Products AS p ON p.ProductId = i.ProductId
           WHERE i.OrderId IN (${orderFilter.placeholders})
-          ORDER BY i.OrderId, i.LineNo;`, orderFilter.params);
+          ORDER BY i.OrderId, i.[LineNo];`, orderFilter.params);
         for (const row of itemResult.recordset || []) itemsByOrder.get(row.OrderId)?.push(hydrateOrderItem(row));
       }
       return {
@@ -2041,12 +2041,12 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
             paymentNote = "Payment attempt failed.";
           }
         } else {
-          const reservationResult = await query(tx, driver, `SELECT r.LineNo, r.VariantId, r.Quantity, r.SigmaProductId,
+          const reservationResult = await query(tx, driver, `SELECT r.[LineNo], r.VariantId, r.Quantity, r.SigmaProductId,
               i.WebsiteId, i.Name, i.Sku, i.ColourName, i.Size
             FROM dbo.OrderReservations AS r WITH (UPDLOCK, HOLDLOCK)
-            INNER JOIN dbo.OrderItems AS i ON i.OrderId = r.OrderId AND i.LineNo = r.LineNo
+            INNER JOIN dbo.OrderItems AS i ON i.OrderId = r.OrderId AND i.[LineNo] = r.[LineNo]
             WHERE r.OrderId = @orderId AND r.ReservationState = N'active' AND r.ExpiresAt > @now
-            ORDER BY r.VariantId, r.LineNo;`, {
+            ORDER BY r.VariantId, r.[LineNo];`, {
             orderId: [driver.Char(24), id],
             now: [driver.DateTime2(3), now],
           });
@@ -2080,7 +2080,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
               const amounts = stock.recordset?.[0];
               if (!amounts) throw commerceError("COMMERCE_STOCK_INSUFFICIENT", `Reserved stock for ${reservation.Sku} is no longer available.`);
               await query(tx, driver, `INSERT dbo.StockMovements (
-                  VariantId, MovementType, OrderId, LineNo, IdempotencyKey, WebsiteId, ProductName, VariantSku,
+                  VariantId, MovementType, OrderId, [LineNo], IdempotencyKey, WebsiteId, ProductName, VariantSku,
                   ColourName, Size, QuantityDelta, BeforeQty, AfterQty, Reason, ChangedBy
                 )
                 VALUES (
@@ -2434,7 +2434,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         });
         for (const [lineNo, item] of resolved.entries()) {
           await query(tx, driver, `INSERT dbo.OrderReservations (
-              OrderId, LineNo, VariantId, SigmaProductId, Quantity, ReservationState, ExpiresAt
+              OrderId, [LineNo], VariantId, SigmaProductId, Quantity, ReservationState, ExpiresAt
             )
             VALUES (@orderId, @lineNo, @variantId, @sigmaProductId, @quantity, N'active', @expiresAt);`, {
             orderId: [driver.Char(24), orderId],

@@ -66,25 +66,32 @@ BEGIN TRY
         LowStockThreshold int NOT NULL
             CONSTRAINT DF_Products_LowStockThreshold DEFAULT (5);
 
-    ALTER TABLE dbo.Products ADD CONSTRAINT CK_Products_LegacyProductId CHECK (
-        LegacyProductId IS NULL OR
-        (LEN(LegacyProductId) = 24 AND LegacyProductId NOT LIKE '%[^0-9a-fA-F]%')
-    );
-    CREATE UNIQUE INDEX UX_Products_LegacyProductId
-        ON dbo.Products (LegacyProductId)
-        WHERE LegacyProductId IS NOT NULL;
-    ALTER TABLE dbo.Products ADD CONSTRAINT CK_Products_LowStockThreshold
-        CHECK (LowStockThreshold >= 0);
+    -- Defer compilation of statements referencing newly added dbo.Products columns
+    -- inside the same atomic transaction (prevents SQL Server Msg 207 without GO).
+    EXEC sys.sp_executesql N'
+        ALTER TABLE dbo.Products ADD CONSTRAINT CK_Products_LegacyProductId CHECK (
+            LegacyProductId IS NULL OR
+            (LEN(LegacyProductId) = 24 AND LegacyProductId NOT LIKE ''%[^0-9a-fA-F]%'')
+        );
+        CREATE UNIQUE INDEX UX_Products_LegacyProductId
+            ON dbo.Products (LegacyProductId)
+            WHERE LegacyProductId IS NOT NULL;
+        ALTER TABLE dbo.Products ADD CONSTRAINT CK_Products_LowStockThreshold
+            CHECK (LowStockThreshold >= 0);';
 
     ALTER TABLE dbo.ProductVariantInventory ADD VariantSku nvarchar(60) NOT NULL
         CONSTRAINT DF_ProductVariantInventory_VariantSku DEFAULT (N'');
-    UPDATE v
-    SET VariantSku = LEFT(CONCAT(COALESCE(NULLIF(p.Sku, N''), p.WebsiteId), N'-', c.Name, N'-', v.Size), 60)
-    FROM dbo.ProductVariantInventory AS v
-    INNER JOIN dbo.Products AS p ON p.ProductId = v.ProductId
-    INNER JOIN dbo.ProductColours AS c ON c.ColourId = v.ColourId AND c.ProductId = v.ProductId;
-    ALTER TABLE dbo.ProductVariantInventory ADD CONSTRAINT CK_ProductVariantInventory_VariantSku
-        CHECK (LEN(LTRIM(RTRIM(VariantSku))) > 0);
+
+    -- Defer compilation of statements referencing newly added VariantSku column
+    -- inside the same atomic transaction (prevents SQL Server Msg 207 without GO).
+    EXEC sys.sp_executesql N'
+        UPDATE v
+        SET VariantSku = LEFT(CONCAT(COALESCE(NULLIF(p.Sku, N''''), p.WebsiteId), N''-'', c.Name, N''-'', v.Size), 60)
+        FROM dbo.ProductVariantInventory AS v
+        INNER JOIN dbo.Products AS p ON p.ProductId = v.ProductId
+        INNER JOIN dbo.ProductColours AS c ON c.ColourId = v.ColourId AND c.ProductId = v.ProductId;
+        ALTER TABLE dbo.ProductVariantInventory ADD CONSTRAINT CK_ProductVariantInventory_VariantSku
+            CHECK (LEN(LTRIM(RTRIM(VariantSku))) > 0);';
 
     ALTER TABLE dbo.OrderItems ALTER COLUMN Sku nvarchar(60) NOT NULL;
     ALTER TABLE dbo.StockMovements DROP CONSTRAINT CK_StockMovements_Snapshot;

@@ -73,6 +73,7 @@ BEGIN
        OR OBJECT_ID(N'dbo.InventoryAdjustments', N'U') IS NULL
        OR OBJECT_ID(N'dbo.StockMovements', N'U') IS NULL
        OR OBJECT_ID(N'dbo.Orders', N'U') IS NULL
+       OR OBJECT_ID(N'dbo.CartItems', N'U') IS NULL
        OR OBJECT_ID(N'dbo.OrderItems', N'U') IS NULL
        OR OBJECT_ID(N'dbo.PaymentTransactions', N'U') IS NULL
        OR OBJECT_ID(N'dbo.PaymentWebhookEvents', N'U') IS NULL
@@ -127,6 +128,7 @@ IF OBJECT_ID(N'dbo.CustomerCarts', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.InventoryAdjustments', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.StockMovements', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.Orders', N'U') IS NOT NULL
+   OR OBJECT_ID(N'dbo.CartItems', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.OrderItems', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.PaymentTransactions', N'U') IS NOT NULL
    OR OBJECT_ID(N'dbo.PaymentWebhookEvents', N'U') IS NOT NULL
@@ -312,22 +314,22 @@ BEGIN TRY
 
     CREATE TABLE dbo.CartItems (
         CustomerId char(24) NOT NULL,
-        LineNo int NOT NULL,
+        [LineNo] int NOT NULL,
         VariantId bigint NOT NULL,
         Quantity smallint NOT NULL,
-        CONSTRAINT PK_CartItems PRIMARY KEY (CustomerId, LineNo),
+        CONSTRAINT PK_CartItems PRIMARY KEY (CustomerId, [LineNo]),
         CONSTRAINT UQ_CartItems_CustomerVariant UNIQUE (CustomerId, VariantId),
         CONSTRAINT FK_CartItems_Cart FOREIGN KEY (CustomerId) REFERENCES dbo.CustomerCarts (CustomerId),
         CONSTRAINT FK_CartItems_Variant FOREIGN KEY (VariantId)
             REFERENCES dbo.ProductVariantInventory (VariantId),
-        CONSTRAINT CK_CartItems_Line CHECK (LineNo >= 0),
+        CONSTRAINT CK_CartItems_Line CHECK ([LineNo] >= 0),
         CONSTRAINT CK_CartItems_Quantity CHECK (Quantity BETWEEN 1 AND 9)
     );
     CREATE INDEX IX_CartItems_Variant ON dbo.CartItems (VariantId);
 
     CREATE TABLE dbo.OrderItems (
         OrderId char(24) NOT NULL,
-        LineNo int NOT NULL,
+        [LineNo] int NOT NULL,
         ProductId int NULL,
         WebsiteId nvarchar(80) NOT NULL,
         VariantId bigint NULL,
@@ -341,15 +343,15 @@ BEGIN TRY
         UnitPrice decimal(12,2) NOT NULL,
         LineTotal decimal(12,2) NOT NULL,
         Category nvarchar(60) NOT NULL CONSTRAINT DF_OrderItems_Category DEFAULT (N''),
-        CONSTRAINT PK_OrderItems PRIMARY KEY (OrderId, LineNo),
-        CONSTRAINT UQ_OrderItems_ReservationReference UNIQUE (OrderId, LineNo, VariantId),
+        CONSTRAINT PK_OrderItems PRIMARY KEY (OrderId, [LineNo]),
+        CONSTRAINT UQ_OrderItems_ReservationReference UNIQUE (OrderId, [LineNo], VariantId),
         CONSTRAINT FK_OrderItems_Order FOREIGN KEY (OrderId) REFERENCES dbo.Orders (OrderId),
         CONSTRAINT FK_OrderItems_Product FOREIGN KEY (ProductId) REFERENCES dbo.Products (ProductId),
         CONSTRAINT FK_OrderItems_Size FOREIGN KEY (ProductId, Size)
             REFERENCES dbo.ProductSizes (ProductId, Size),
         CONSTRAINT FK_OrderItems_VariantProduct FOREIGN KEY (VariantId, ProductId)
             REFERENCES dbo.ProductVariantInventory (VariantId, ProductId),
-        CONSTRAINT CK_OrderItems_Line CHECK (LineNo >= 0 AND LEN(WebsiteId) > 0),
+        CONSTRAINT CK_OrderItems_Line CHECK ([LineNo] >= 0 AND LEN(WebsiteId) > 0),
         CONSTRAINT CK_OrderItems_VariantNeedsProduct CHECK (VariantId IS NULL OR ProductId IS NOT NULL),
         CONSTRAINT CK_OrderItems_SigmaId CHECK (
             SigmaProductId IS NULL OR
@@ -492,7 +494,7 @@ BEGIN TRY
         MovementType nvarchar(24) NOT NULL,
         AdjustmentId bigint NULL,
         OrderId char(24) NULL,
-        LineNo int NULL,
+        [LineNo] int NULL,
         IdempotencyKey nvarchar(160) NOT NULL,
         WebsiteId nvarchar(80) NOT NULL,
         ProductName nvarchar(160) NOT NULL,
@@ -509,8 +511,8 @@ BEGIN TRY
             REFERENCES dbo.ProductVariantInventory (VariantId),
         CONSTRAINT FK_StockMovements_Adjustment FOREIGN KEY (AdjustmentId)
             REFERENCES dbo.InventoryAdjustments (AdjustmentId),
-        CONSTRAINT FK_StockMovements_OrderItem FOREIGN KEY (OrderId, LineNo)
-            REFERENCES dbo.OrderItems (OrderId, LineNo),
+        CONSTRAINT FK_StockMovements_OrderItem FOREIGN KEY (OrderId, [LineNo])
+            REFERENCES dbo.OrderItems (OrderId, [LineNo]),
         CONSTRAINT CK_StockMovements_LegacyId CHECK (
             LegacyMovementId IS NULL OR
             (LEN(LegacyMovementId) = 24 AND LegacyMovementId NOT LIKE '%[^0-9a-fA-F]%')
@@ -528,10 +530,10 @@ BEGIN TRY
         ),
         CONSTRAINT CK_StockMovements_Source CHECK (
             (MovementType IN (N'initial', N'adjustment', N'variant-removed')
-                AND AdjustmentId IS NOT NULL AND OrderId IS NULL AND LineNo IS NULL)
+                AND AdjustmentId IS NOT NULL AND OrderId IS NULL AND [LineNo] IS NULL)
             OR
             (MovementType IN (N'sale', N'cancellation', N'return')
-                AND AdjustmentId IS NULL AND OrderId IS NOT NULL AND LineNo IS NOT NULL)
+                AND AdjustmentId IS NULL AND OrderId IS NOT NULL AND [LineNo] IS NOT NULL)
         )
     );
     CREATE UNIQUE INDEX UX_StockMovements_LegacyId
@@ -542,12 +544,12 @@ BEGIN TRY
     CREATE INDEX IX_StockMovements_VariantDate
         ON dbo.StockMovements (VariantId, CreatedAt DESC);
     CREATE INDEX IX_StockMovements_Order
-        ON dbo.StockMovements (OrderId, LineNo)
+        ON dbo.StockMovements (OrderId, [LineNo])
         WHERE OrderId IS NOT NULL;
 
     CREATE TABLE dbo.OrderReservations (
         OrderId char(24) NOT NULL,
-        LineNo int NOT NULL,
+        [LineNo] int NOT NULL,
         VariantId bigint NOT NULL,
         SigmaProductId nvarchar(16) NULL,
         Quantity int NOT NULL,
@@ -556,10 +558,10 @@ BEGIN TRY
         ExpiresAt datetime2(3) NOT NULL,
         ResolvedAt datetime2(3) NULL,
         ResolutionCode nvarchar(40) NOT NULL CONSTRAINT DF_OrderReservations_Resolution DEFAULT (N''),
-        CONSTRAINT PK_OrderReservations PRIMARY KEY (OrderId, LineNo),
+        CONSTRAINT PK_OrderReservations PRIMARY KEY (OrderId, [LineNo]),
         CONSTRAINT FK_OrderReservations_OrderItemVariant
-            FOREIGN KEY (OrderId, LineNo, VariantId)
-            REFERENCES dbo.OrderItems (OrderId, LineNo, VariantId),
+            FOREIGN KEY (OrderId, [LineNo], VariantId)
+            REFERENCES dbo.OrderItems (OrderId, [LineNo], VariantId),
         CONSTRAINT FK_OrderReservations_Variant FOREIGN KEY (VariantId)
             REFERENCES dbo.ProductVariantInventory (VariantId),
         CONSTRAINT CK_OrderReservations_Quantity CHECK (Quantity > 0),
@@ -575,11 +577,11 @@ BEGIN TRY
         )
     );
     CREATE INDEX IX_OrderReservations_VariantActive
-        ON dbo.OrderReservations (VariantId, ExpiresAt, OrderId, LineNo)
+        ON dbo.OrderReservations (VariantId, ExpiresAt, OrderId, [LineNo])
         INCLUDE (Quantity)
         WHERE ReservationState = N'active';
     CREATE INDEX IX_OrderReservations_SigmaActive
-        ON dbo.OrderReservations (SigmaProductId, ExpiresAt, OrderId, LineNo)
+        ON dbo.OrderReservations (SigmaProductId, ExpiresAt, OrderId, [LineNo])
         INCLUDE (Quantity, VariantId)
         WHERE ReservationState = N'active' AND SigmaProductId IS NOT NULL;
 
