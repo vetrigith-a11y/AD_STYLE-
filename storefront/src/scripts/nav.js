@@ -21,6 +21,12 @@ export function onScroll(){
 export function initNav(){
 /* A category with no published products: hide its section and its menu link. */
 ['shirts','tshirts','pants','jeans','shoes'].forEach(function(k){if(!STORE[k].length){var el=$('sec-'+k);if(el)el.hidden=true}});
+/* Point hero "Shop the collection" CTA to the first visible category when Shirts is hidden. */
+var firstCat=['shirts','tshirts','pants','jeans','shoes'].find(function(k){return STORE[k].length});
+if(firstCat){
+  var heroShop=document.querySelector('.hero-cta [data-go="sec-shirts"]');
+  if(heroShop){heroShop.dataset.go='sec-'+firstCat;heroShop.setAttribute('href','#sec-'+firstCat)}
+}
 navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
   .filter(function(n){if(n.el&&!n.el.hidden)return true;(n.a.closest('li')||n.a).hidden=true;return false});
 NAVT=window.__navT={tops:null,act:-2,logo:null};
@@ -37,6 +43,12 @@ document.querySelectorAll('[data-go]').forEach(function(a){
   });
 });
 $('burger').onclick=function(){var o=$('nav').classList.toggle('open');this.setAttribute('aria-expanded',String(o))};
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&$('nav').classList.contains('open')){
+    $('nav').classList.remove('open');$('burger').setAttribute('aria-expanded','false');
+    try{$('burger').focus({preventScroll:true})}catch(err){}
+  }
+});
 var io=new IntersectionObserver(function(en){
   en.forEach(function(x){if(x.isIntersecting){x.target.classList.add('in');io.unobserve(x.target)}});
 },{threshold:.1,rootMargin:'0px 0px -6% 0px'});

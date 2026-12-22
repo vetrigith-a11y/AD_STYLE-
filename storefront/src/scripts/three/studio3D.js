@@ -87,9 +87,9 @@ function paintFit(){
     var id=look[s],it=id&&ITEMS[id];
     if(!it)return '<div class="st-row empty"><div class="th">'+SLOTL[s]+'</div><div class="tx"><b>No '+SLOTL[s].toLowerCase()+' yet</b><span>Pick one from the inventory</span></div><div></div></div>';
     var ci=colOf[id]||0,sz=sizeOf[id]||'';
-    var opts='<option value="">'+(it.cat==='shoes'?'UK':(it.cat==='pants'||it.cat==='jeans')?'Waist':'Size')+'</option>'+sizesOf(it).map(function(z){return '<option value="'+esc(z)+'"'+(z===sz?' selected':'')+(oosOf(it).indexOf(z)>=0?' disabled':'')+'>'+esc(z)+'</option>'}).join('');
+    var opts='<option value="">'+(it.cat==='shoes'?'UK':sizeWord(it)==='Waist (inches)'?'Waist':'Size')+'</option>'+sizesOf(it).map(function(z){return '<option value="'+esc(z)+'"'+(z===sz?' selected':'')+(oosOf(it).indexOf(z)>=0?' disabled':'')+'>'+esc(z)+'</option>'}).join('');
     return '<div class="st-row" data-slot="'+s+'"><div class="th">'+thumb(it,ci)+'</div>'+
-      '<button type="button" class="tx go" data-id="'+esc(id)+'"><b>'+esc(it.name)+'</b><span>'+esc(it.cols[ci].n)+' &middot; '+inr(it.price)+'</span></button>'+
+      '<button type="button" class="tx go" data-id="'+esc(id)+'"><b>'+esc(it.name)+'</b><span>'+esc([it.cols[ci].n,hasPrice(it)?inr(it.price):ASKP].filter(Boolean).join(' · '))+'</span></button>'+
       '<div class="rt"><select data-sel="'+esc(id)+'" aria-label="'+esc(sizeWord(it)+' for '+it.name)+'">'+opts+'</select><button type="button" class="x" data-off="'+s+'" aria-label="Take off '+esc(it.name)+'">&times;</button></div></div>';
   }).join('');
   var n=SLOTS.filter(function(s){return look[s]}).length,tot=SLOTS.reduce(function(t,s){return t+(look[s]&&hasPrice(ITEMS[look[s]])?ITEMS[look[s]].price:0)},0),unpriced=SLOTS.some(function(s){return look[s]&&!hasPrice(ITEMS[look[s]])});

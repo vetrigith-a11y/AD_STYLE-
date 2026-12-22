@@ -50,9 +50,9 @@ export function initRack3D(){
   function priceRow(it){var o=offOf(it);return inr(it.price)+(it.mrp>it.price?' <s>'+inr(it.mrp)+'</s> <em>'+o+'% off</em>':'')}
   var info=q('.rk-info'),det=q('.rk-det'),ind=-1;
   function renderInfo(i,instant){
-    var it=LIST[i].it;
+    var it=LIST[i].it,col=it.cols[0]&&it.cols[0].n;
     var html='<p class="rk-count">'+two(i+1)+' / '+two(G)+' · '+(CATN[it.cat]||'').toUpperCase()+'</p>'+
-      '<h3 class="rk-name">'+esc(it.name)+' <em>in '+esc(it.cols[0].n)+'</em></h3>'+
+      '<h3 class="rk-name">'+esc(it.name)+(col?' <em>in '+esc(col)+'</em>':'')+'</h3>'+
       '<p class="rk-desc">'+esc(firstSentence(it.desc))+'</p>'+
       '<dl class="rk-spec"><dt>Fabric</dt><dd>'+esc(it.fabric||'')+'</dd><dt>Fit</dt><dd>'+esc(it.fit||'')+'</dd><dt>Size</dt><dd>'+esc(sizesText(it))+'</dd></dl>'+
       '<div class="rk-row"><p class="rk-price">'+priceRow(it)+'</p><button class="rk-view" type="button">View details ↗</button></div>';
@@ -62,9 +62,9 @@ export function initRack3D(){
   }
   var size=null;
   function renderDet(i){
-    var it=LIST[i].it,szs=sizesOf(it),oos=oosOf(it);size=null;
+    var it=LIST[i].it,szs=sizesOf(it),oos=oosOf(it),col=it.cols[0]&&it.cols[0].n;size=null;
     det.innerHTML='<p class="rk-count">'+two(i+1)+' / '+two(G)+' · '+(CATN[it.cat]||'').toUpperCase()+'</p>'+
-      '<h3 class="rk-name">'+esc(it.name)+' <em>in '+esc(it.cols[0].n)+'</em></h3>'+
+      '<h3 class="rk-name">'+esc(it.name)+(col?' <em>in '+esc(col)+'</em>':'')+'</h3>'+
       '<p class="rk-price">'+priceRow(it)+'</p>'+
       '<p class="rk-desc">'+esc(it.desc)+'</p>'+
       '<p class="rk-szl"><span>Size <b class="rk-szsel"></b></span><span>'+(it.fit?esc(it.fit)+' fit':'')+'</span></p>'+
@@ -75,7 +75,7 @@ export function initRack3D(){
       '<dl class="rk-dl">'+(it.det||[]).map(function(d){return '<dt>'+esc(d[0])+'</dt><dd>'+esc(d[1])+'</dd>'}).join('')+'</dl>'+
       '<p class="rk-note">Sample prices, discounts and sizes. Ask at the shop for today’s stock.</p>';
   }
-  function waHref(it,s){return 'https://wa.me/'+WA_NUM+'?text='+encodeURIComponent('Hi AD STYLES, I am interested in '+it.code+' '+it.name+' ('+it.cols[0].n+')'+(s?', size '+sizeTxt(it,s):'')+', '+priceTxt(it)+'.')}
+  function waHref(it,s){var col=it.cols[0]&&it.cols[0].n;return 'https://wa.me/'+WA_NUM+'?text='+encodeURIComponent('Hi AD STYLES, I am interested in '+it.code+' '+it.name+(col?' ('+col+')':'')+(s?', size '+sizeTxt(it,s):'')+', '+priceTxt(it)+'.')}
   det.addEventListener('click',function(e){
     var it=LIST[cur.f].it,b=e.target.closest('button');if(!b)return;
     if(b.dataset.s){size=b.dataset.s;det.querySelectorAll('.rk-sizes button').forEach(function(x){x.setAttribute('aria-pressed',String(x===b))});

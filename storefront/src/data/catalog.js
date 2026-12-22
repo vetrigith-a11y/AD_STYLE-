@@ -21,7 +21,7 @@ export var catalogAvailable=false;
 export var WA_NUM='918973545849';
 function waNumber(n){n=String(n||'').replace(/\D/g,'');if(n.length===10)n='91'+n;return n.length>=11?n:'918973545849'}
 
-var NOPHOTO='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800"><rect width="600" height="800" fill="#e9e6e1"/><text x="300" y="410" font-family="sans-serif" font-size="30" fill="#8a857d" text-anchor="middle">Photo coming soon</text></svg>');
+export var NOPHOTO='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800"><rect width="600" height="800" fill="#e9e6e1"/><text x="300" y="410" font-family="sans-serif" font-size="30" fill="#8a857d" text-anchor="middle">Photo coming soon</text></svg>');
 
 /* Photo and 3D paths saved in the admin:
    "img/x.webp"    -> this site's public/assets/images/x.webp

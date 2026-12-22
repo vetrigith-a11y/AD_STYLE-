@@ -1,7 +1,7 @@
 import { STORE } from '../../data/store.js';
 import { esc, inr, $, reduce, shake, toast, onWindowLoad } from '../core/utils.js';
-import { viewsOf, oosOf, offOf, sizesOf, priceTxt } from './products.js';
-import { WA_NUM, srcOf } from '../../data/catalog.js';
+import { viewsOf, oosOf, offOf, sizesOf, priceTxt, hasPrice } from './products.js';
+import { WA_NUM, srcOf, ASKP } from '../../data/catalog.js';
 import { addToCart, sizeTxt, openBag } from './cart.js';
 import { syncWish, toggleWish } from './wishlist.js';
 
@@ -439,8 +439,8 @@ export function initShoeWall(){
       addB.textContent=size?'Add to bag':'Select a size';
     }
     function waHref(){
-      var it=items[cur];
-      return 'https://wa.me/'+WA_NUM+'?text='+encodeURIComponent('Hi AD STYLES, I am interested in '+it.code+' '+it.name+' ('+it.cols[0].n+')'+(size?', size '+sizeTxt(it,size):'')+', '+priceTxt(it)+'.');
+      var it=items[cur],col=it.cols[0]&&it.cols[0].n;
+      return 'https://wa.me/'+WA_NUM+'?text='+encodeURIComponent('Hi AD STYLES, I am interested in '+it.code+' '+it.name+(col?' ('+col+')':'')+(size?', size '+sizeTxt(it,size):'')+', '+priceTxt(it)+'.');
     }
     function fill(){
       var it=items[cur],oos=oosOf(it);views=viewList(it);
@@ -448,14 +448,14 @@ export function initShoeWall(){
       q('.sp-count').textContent=pad2(cur+1)+' / '+pad2(n);
       q('.sp-name').textContent=it.name;
       q('.sp-colw').textContent=[it.cols[0].n,it.sub,it.code].filter(Boolean).join(' · ');
-      q('.sp-price').innerHTML='<span>'+inr(it.price)+'</span>'+(it.mrp>it.price?'<s>MRP '+inr(it.mrp)+'</s><em>'+offOf(it)+'% off</em>':'');
+      q('.sp-price').innerHTML=hasPrice(it)?'<span>'+inr(it.price)+'</span>'+(it.mrp>it.price?'<s>MRP '+inr(it.mrp)+'</s><em>'+offOf(it)+'% off</em>':''):'<span>'+ASKP+'</span>';
       if(size&&oos.indexOf(size)>=0)size=null;
       strip.innerHTML=sizesOf(it).map(function(z){var o=oos.indexOf(z)>=0,s=esc(z);return '<button type="button" class="sp-sz" data-z="'+s+'" aria-pressed="'+(z===size)+'"'+(o?' disabled aria-label="UK '+s+', sold out"':' aria-label="UK '+s+'"')+'>'+s+'</button>'}).join('');
       q('.sp-desc').textContent=it.desc||'';
       q('.sp-dl').innerHTML=(it.det||[]).map(function(d){return '<dt>'+esc(d[0])+'</dt><dd>'+esc(d[1])+'</dd>'}).join('');
       q('.sp-save').dataset.wish=it.id;syncWish();
       q('.sp-wa').href=waHref();
-      thumbs.innerHTML=views.length>1?views.map(function(v,k){return '<button type="button" data-v="'+k+'" aria-label="Photo '+(k+1)+' of '+views.length+': '+esc(v.cap)+'" aria-pressed="false"><img src="'+esc(v.f)+'" alt="" class="'+(v.cut?'cut':'')+'"></button>'}).join(''):'';
+      thumbs.innerHTML=views.length>1?views.map(function(v,k){return '<button type="button" data-v="'+k+'" aria-label="Photo '+(k+1)+' of '+views.length+': '+esc(v.cap)+'" aria-pressed="false"><img src="'+esc(v.f)+'" alt="" decoding="async" class="'+(v.cut?'cut':'')+'"></button>'}).join(''):'';
       q('.sp-mode').hidden=!it.model3d;
       q('.sp-tryon').hidden=!(it.model3d&&it.model3d.glbUrl&&it.model3d.kind!=='display');
       szLabel();addLabel();showView(0,false);setMode('photo');

@@ -1,7 +1,7 @@
 /* ===== THE RACK (prototype): a real 3D garment on a real 3D hanger, on a rail ===== */
 .rk{position:relative;background:#ecebe8;color:#141414;--rk-bg:#ecebe8;--rk-mute:#7c7a76;--rk-line:rgba(20,20,20,.14)}
 .rk-stage{position:sticky;top:calc(var(--nav) + env(safe-area-inset-top,0px));height:calc(100vh - var(--nav) - env(safe-area-inset-top,0px));height:calc(100svh - var(--nav) - env(safe-area-inset-top,0px));overflow:hidden;background:var(--rk-bg);transition:background-color .9s ease}
-.rk.det .rk-stage{background:#dfdedb}
+.rk.det .rk-stage{position:fixed;inset:calc(var(--nav) + env(safe-area-inset-top,0px)) 0 0 0;height:auto;z-index:92;background:#dfdedb}
 .rk-cv{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:pan-y;outline:none}
 .rk.det .rk-cv{cursor:grab}
 .rk.det .rk-cv.drag{cursor:grabbing}

@@ -28,4 +28,14 @@ body.logo-in .nav>.brand,.nav.solid>.brand{opacity:1}
   .nav.open ul{opacity:1;transform:none;pointer-events:auto}
   .nav li a{display:block;padding:15px 0;border-bottom:1px solid rgba(10,10,11,.1);font-size:13px}
 }
+@media(max-width:640px){
+  .nav{gap:8px;padding-left:max(10px,env(safe-area-inset-left,0px));padding-right:max(10px,env(safe-area-inset-right,0px))}
+  .nav>.brand{height:24px}
+  .navr{gap:6px;flex:none}
+  .navr .loginbtn{display:none}
+  .mobile-account{display:block}
+  .heartbtn{padding:6px 8px;gap:4px}
+  .bagbtn,.burger{padding:6px 10px;font-size:10.5px;letter-spacing:.08em;gap:5px}
+  .heartbtn b,.bagbtn b{min-width:18px;height:18px;font-size:10px}
+}
 

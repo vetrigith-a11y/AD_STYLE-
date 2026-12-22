@@ -35,10 +35,10 @@ export function vsync(){
     '<details><summary>Delivery &amp; care</summary><p>Pick up from the shop in Tennur, Trichy, or ask us to arrange delivery. Delivery time and charges are confirmed with you on WhatsApp.</p><p>'+esc(CARE[it.cat])+'</p></details>';
 }
 export function paintGallery(){
-  var it=vs.it,vv=viewsOf(it,vs.ci),v=vv[vs.view];
-  $('vthumbs').innerHTML=vv.map(function(x,i){return '<button type="button" data-vi="'+i+'" aria-pressed="'+(i===vs.view)+'" aria-label="'+esc(x.l)+'"><span class="'+(x.m==='fit'?'fit':'fill')+'"><img alt="" src="'+esc(x.f)+'" width="600" height="800" loading="lazy" decoding="async"></span></button>'}).join('');
-  var im=$('vimg');im.width=600;im.height=800;im.decoding='async';im.src=v.f;im.alt=it.name+', '+it.cols[vs.ci].n+', '+v.l;im.className=v.m==='fit'?'fit':'fill';
-  $('vcap').textContent=v.l+'  ·  '+(vs.view+1)+'/'+vv.length;
+  var it=vs.it,vv=viewsOf(it,vs.ci),v=vv[vs.view]||vv[0];
+  $('vthumbs').innerHTML=vv.length>1?vv.map(function(x,i){return '<button type="button" data-vi="'+i+'" aria-pressed="'+(i===vs.view)+'" aria-label="'+esc(x.l||('Photo '+(i+1)))+'"><span class="'+(x.m==='fit'?'fit':'fill')+'"><img alt="" src="'+esc(x.f)+'" width="600" height="800" decoding="async"></span></button>'}).join(''):'';
+  var im=$('vimg');im.width=600;im.height=800;im.decoding='async';im.src=v.f;im.alt=[it.name,it.cols[vs.ci].n,v.l].filter(Boolean).join(', ');im.className=v.m==='fit'?'fit':'fill';
+  $('vcap').textContent=[v.l,(vs.view+1)+'/'+vv.length].filter(Boolean).join('  ·  ');
   $('vmain').dataset.n=vv.length;setZoom(1);
 }
 export function paintRelated(){
@@ -103,6 +103,7 @@ $('v-full').onclick=function(e){e.preventDefault();openProduct(vs.it,vs.ci,false
 $('vthumbs').addEventListener('click',function(e){var b=e.target.closest('[data-vi]');if(!b)return;vs.view=+b.dataset.vi;paintGallery()});
 function stepView(d){
   if(!vs.it)return;var n=viewsOf(vs.it,vs.ci).length;
+  if(n<=1)return;
   vs.view=(vs.view+d+n)%n;paintGallery();
 }
 $('v-prev').onclick=function(){stepView(-1)};$('v-next').onclick=function(){stepView(1)};

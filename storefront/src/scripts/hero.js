@@ -15,10 +15,11 @@ export function initHero(){
     /* keep the moves inside the screen and clear of the text around the logo */
     var r=stage.getBoundingClientRect(),sw=r.width||1;
     sc=sw/VW;
-    kx=Math.min(1,Math.max(.2,((window.innerWidth-sw)/2-6)/(.1*sw)));
+    var mobileScale=window.innerWidth<=640?0.45:1;
+    kx=Math.min(mobileScale,Math.max(.2,((window.innerWidth-sw)/2-6)/(.1*sw)));
     var below=(rule&&rule.offsetParent?rule:tag).getBoundingClientRect().top-r.bottom;
-    kyU=Math.min(1,Math.max(.25,(r.top-eye.getBoundingClientRect().bottom-8)/(.085*sw)));
-    kyD=Math.min(1,Math.max(.25,(below-8)/(.075*sw)));
+    kyU=Math.min(mobileScale,Math.max(.2,(r.top-eye.getBoundingClientRect().bottom-8)/(.085*sw)));
+    kyD=Math.min(mobileScale,Math.max(.2,(below-8)/(.075*sw)));
   }
   fit();
   var pcs=els.map(function(el,i){

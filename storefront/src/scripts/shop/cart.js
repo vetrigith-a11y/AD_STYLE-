@@ -1,6 +1,6 @@
 import { ITEMS } from '../../data/store.js';
 import { $, inr, toast, esc } from '../core/utils.js';
-import { viewsOf, SECL, hasPrice, waAsk } from './products.js';
+import { viewsOf, SECL, hasPrice, waAsk, sizeWord } from './products.js';
 import { ASKP, WA_NUM } from '../../data/catalog.js';
 import { wish, toggleWish } from './wishlist.js';
 import { openProduct } from './productViewer.js';
@@ -20,7 +20,7 @@ export function addToCart(it,ci,size,qty){
   return false;
 }
 export function cartTotal(){return cart.reduce(function(s,r){return s+ITEMS[r.id].price*r.q},0)}
-export function sizeTxt(it,size){return (it.cat==='shoes'?'UK ':(it.cat==='pants'||it.cat==='jeans')?'Waist ':'')+size}
+export function sizeTxt(it,size){return (it.cat==='shoes'?'UK ':sizeWord(it)==='Waist (inches)'?'Waist ':'')+size}
 export function thumbHTML(it,ci){var v=viewsOf(it,ci)[0];return '<span class="cthumb '+(v.m==='fit'?'fit':'fill')+'"><img alt="" src="'+esc(v.f)+'"></span>'}
 export function renderCart(){
   var n=cart.reduce(function(s,r){return s+r.q},0);
@@ -35,7 +35,7 @@ export function renderCart(){
     list.innerHTML=wish.map(function(id){
       var it=ITEMS[id];
       return '<div class="crow" data-id="'+esc(id)+'">'+thumbHTML(it,0)+'<div><b>'+esc(it.name)+'</b><small>'+esc(it.code)+' · '+esc(SECL[it.cat])+'</small>'+
-        '<button class="rm" type="button" data-open="1">View</button><button class="rm" type="button" data-unsave="1">Remove</button></div><div class="cp">'+inr(it.price)+'</div></div>';
+        '<button class="rm" type="button" data-open="1">View</button><button class="rm" type="button" data-unsave="1">Remove</button></div><div class="cp">'+(hasPrice(it)?inr(it.price):ASKP)+'</div></div>';
     }).join('');
     return;
   }

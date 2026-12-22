@@ -3,7 +3,7 @@
 .st-head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px clamp(28px,5vw,72px);align-items:end}
 .st-head .lead{margin:0;max-width:44ch;justify-self:end}
 .st-h2{font-size:clamp(36px,5vw,68px);margin-top:14px}
-.st-app{--st-h:clamp(600px,calc(100vh - var(--nav) - 28px),840px);--st-h:clamp(600px,calc(100svh - var(--nav) - 28px),840px);position:relative;margin-top:clamp(24px,3vw,40px);display:grid;grid-template-columns:minmax(0,1fr) clamp(380px,38vw,500px);height:var(--st-h);border:1px solid var(--line-d);border-radius:26px;overflow:hidden;background:#101012}
+.st-app{--st-h:clamp(600px,calc(100vh - var(--nav) - 28px),840px);--st-h:clamp(600px,calc(100svh - var(--nav) - 28px),840px);position:relative;scroll-margin-top:calc(var(--nav) + 12px);margin-top:clamp(24px,3vw,40px);display:grid;grid-template-columns:minmax(0,1fr) clamp(380px,38vw,500px);height:var(--st-h);border:1px solid var(--line-d);border-radius:26px;overflow:hidden;background:#101012}
 .st-stage{position:relative;min-width:0;overflow:hidden;background:radial-gradient(120% 90% at 50% 36%,#efeeea 0%,#d5d3cd 46%,#aaa7a0 100%);color:#262523}
 .st-stage::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:linear-gradient(180deg,rgba(60,58,54,0),rgba(60,58,54,.22));pointer-events:none}
 #st-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none;outline:none}
@@ -62,9 +62,9 @@
 .st-item.no3d::before{content:"No 3D";position:absolute;left:0;right:0;bottom:0;padding:3px 0;background:rgba(19,19,21,.8);color:#d8d8d4;font:500 9px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;text-align:center;z-index:1}
 .st-detail{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--line-d)}
 .st-pr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.st-dname{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-.st-dname h4{margin:0;font:400 22px/1.15 var(--f-display);letter-spacing:-.01em}
-.st-dname span{font:400 11px var(--f-mono);letter-spacing:.08em;color:var(--mute-d);white-space:nowrap}
+.st-dname{display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap}
+.st-dname h4{margin:0;font:400 22px/1.15 var(--f-display);letter-spacing:-.01em;min-width:0;overflow-wrap:anywhere}
+.st-dname span{font:400 11px var(--f-mono);letter-spacing:.08em;color:var(--mute-d);overflow-wrap:anywhere}
 .st-price{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;font-size:15px}
 .st-price b{font-weight:500}
 .st-price s{color:#7e7e7a;font-size:13px}
