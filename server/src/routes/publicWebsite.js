@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { websiteCatalog } from "../services/websiteCatalog.js";
 import { isWebDbUnavailable, listVisibleProducts } from "../services/webDb.js";
+import { streamRemoteAsset } from "../services/websiteAssetProxy.js";
 import { fileOfWebPath } from "../services/websiteFiles.js";
 
 const router = Router();
@@ -56,7 +57,11 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
     const webpSource = source.replace(/\.(jpg|jpeg|png)$/i, ".webp");
     const webpAbsolute = fileOfWebPath(webpSource);
     const absolute = webpAbsolute && existsSync(webpAbsolute) ? webpAbsolute : fileOfWebPath(source);
-    if (!absolute || !existsSync(absolute)) return res.sendStatus(404);
+    if (!absolute || !existsSync(absolute)) {
+      const streamed = await streamRemoteAsset(res, [webpSource, source], { cacheControl: "public, max-age=3600", timeoutMs: 15000 });
+      if (streamed) return undefined;
+      return res.sendStatus(404);
+    }
     res.set("Cache-Control", "public, max-age=3600");
     return res.sendFile(absolute, (error) => {
       if (!error) return;
@@ -78,7 +83,16 @@ router.get("/models/:websiteId.glb", async (req, res, next) => {
     const product = (await listVisibleProducts()).find((item) => item.id === websiteId);
     const modelUrl = product?.model3d?.validated ? product.model3d.glbUrl : "";
     const absolute = fileOfWebPath(modelUrl);
-    if (!absolute || !existsSync(absolute)) return res.sendStatus(404);
+    if (!absolute || !existsSync(absolute)) {
+      if (!modelUrl) return res.sendStatus(404);
+      const streamed = await streamRemoteAsset(res, [modelUrl], {
+        contentType: "model/gltf-binary",
+        cacheControl: "public, max-age=3600",
+        timeoutMs: 30000,
+      });
+      if (streamed) return undefined;
+      return res.sendStatus(404);
+    }
     res.set("Cache-Control", "public, max-age=3600");
     res.set("X-Content-Type-Options", "nosniff");
     return res.type("model/gltf-binary").sendFile(absolute, (error) => {

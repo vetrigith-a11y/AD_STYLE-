@@ -11,6 +11,7 @@ import { healthStatus } from "./services/health.js";
 import { can, requireAuth } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
 import { adminAuthRepository } from "./services/adminAuthRepository.js";
+import { streamRemoteAsset } from "./services/websiteAssetProxy.js";
 import authRouter from "./routes/auth.js";
 import categoriesRouter from "./routes/categories.js";
 import customersRouter from "./routes/customers.js";
@@ -95,9 +96,33 @@ for (const [folder, dir] of Object.entries(websiteFolders)) {
 }
 
 // Photos and 3D models the admin saves into the website folder (products/<SigmaID>/, 3d-models/<SigmaID>.glb), for previews.
+// Falls back read-only to the allowlisted storefront asset CDN when local files are absent (e.g. Railway container).
 for (const folder of ["products", "3d-models"]) {
   const full = resolve(websiteDir, websiteFolders.img === "img" ? folder : `public/assets/${folder}`);
-  app.use(`/website-files/assets/${folder}`, folder === "3d-models" ? requireAuth : (_req, _res, next) => next(), express.static(full, staticOptions));
+  const gate = folder === "3d-models" ? requireAuth : (_req, _res, next) => next();
+  app.use(
+    `/website-files/assets/${folder}`,
+    gate,
+    express.static(full, staticOptions),
+    async (req, res, next) => {
+      if (req.method !== "GET") return next();
+      const webPath = `/assets/${folder}${req.path}`;
+      const candidates = folder === "products"
+        ? [webPath.replace(/\.(jpg|jpeg|png)$/i, ".webp"), webPath]
+        : [webPath];
+      try {
+        const streamed = await streamRemoteAsset(res, candidates, {
+          contentType: folder === "3d-models" ? "model/gltf-binary" : undefined,
+          cacheControl: "public, max-age=3600",
+          timeoutMs: folder === "3d-models" ? 30000 : 15000,
+        });
+        if (streamed) return undefined;
+      } catch (error) {
+        return next(error);
+      }
+      return next();
+    },
+  );
 }
 
 app.get("/api/health", (_req, res) => {
