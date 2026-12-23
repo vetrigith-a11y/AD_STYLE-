@@ -8,17 +8,30 @@ import { LIVE_REFRESH_MS, useApi } from "../lib/hooks.js";
 
 const PAYMENT_LABELS = { cash: "Cash", card: "Card", gpay: "GPay", paytm: "Paytm", phonepay: "PhonePe" };
 
-/** Month ranges (store-local dates): this month = 1st to today; last month = 1st to last calendar day of last month. */
-export function monthRanges(now = new Date()) {
+const STORE_TIMEZONE = "Asia/Kolkata";
+
+/** Month ranges in Asia/Kolkata calendar dates: this month = 1st to today; last month = 1st to last calendar day of last month. */
+export function monthRanges(now = new Date(), timeZone = STORE_TIMEZONE) {
   const pad = (n) => String(n).padStart(2, "0");
-  const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const name = (d) => d.toLocaleDateString("en-IN", { month: "long" });
-  const thisStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const lastStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const lastEnd = new Date(now.getFullYear(), now.getMonth(), 0);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  const year = get("year");
+  const month = get("month"); // 1..12
+  const todayDay = get("day");
+  const ymd = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const name = (d) => d.toLocaleDateString("en-IN", { month: "long", timeZone: "UTC" });
+  const thisStart = new Date(Date.UTC(year, month - 1, 1));
+  const thisEnd = new Date(Date.UTC(year, month - 1, todayDay));
+  const lastStart = new Date(Date.UTC(year, month - 2, 1));
+  const lastEnd = new Date(Date.UTC(year, month - 1, 0));
   return {
-    this: { key: "this", label: `This month (${name(thisStart)})`, from: day(thisStart), to: day(now) },
-    last: { key: "last", label: `Last month (${name(lastStart)})`, from: day(lastStart), to: day(lastEnd) },
+    this: { key: "this", label: `This month (${name(thisStart)})`, from: ymd(thisStart), to: ymd(thisEnd) },
+    last: { key: "last", label: `Last month (${name(lastStart)})`, from: ymd(lastStart), to: ymd(lastEnd) },
   };
 }
 
