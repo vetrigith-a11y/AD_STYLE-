@@ -123,17 +123,21 @@ function compareSizes(a, b) {
 const isRealColour = (c) => c && !/^(ALL|-|NONE|NEUTRAL)$/i.test(c.trim());
 
 function sigmaFormOf(product) {
+  const details = [];
+  if (product.name && product.shortName && product.name !== product.shortName) details.push({ label: "Model", value: product.name });
+  else if (product.model) details.push({ label: "Model", value: product.model });
+  if (product.variety) details.push({ label: "Type", value: product.variety });
   return {
     websiteCategory: guessCategory(product),
     displayName: product.shortName || product.name || "",
     sku: product.id || "",
     colour: "",
-    brand: product.company || "",
+    brand: product.kind || product.company || "",
     badge: "",
     description: "",
     fabric: "",
     fit: "",
-    details: product.model ? [{ label: "Model", value: product.model }] : [],
+    details,
     price: "",
     mrp: "",
     priceConfirmed: false,
@@ -549,18 +553,27 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
     return [...m.entries()].map(([size, stock]) => ({ size, stock })).sort((a, b) => compareSizes(a.size, b.size));
   })();
 
-  // Pre-fill tentative price, MRP, sizes and colours ONCE for a new product — priceConfirmed stays FALSE!
+  // Pre-fill ALL Sigma details (tentative price, MRP, brand, sizes, colours) automatically for a new product!
+  // Leaves priceConfirmed = false until the owner explicitly toggles "Price confirmed" ON (never silently confirms).
   const autoFilled = useRef(false);
   useEffect(() => {
     if (editing || !form || !sigmaLive || autoFilled.current) return;
     autoFilled.current = true;
     const patch = {};
-    const rate = sigmaLive.prices?.sellingRate;
-    const mrp = sigmaLive.prices?.mrp;
+    const liveProd = sigmaLive.product;
+    const rate = sigmaLive.prices?.sellingRate || sigmaLive.prices?.lastSale?.price || null;
+    const mrp = sigmaLive.prices?.mrp || sigmaLive.prices?.lastSale?.mrp || null;
     if (!(Number(form.price) > 0) && rate) {
       patch.price = rate;
-      patch.mrp = mrp && mrp > rate ? mrp : "";
+      patch.mrp = mrp && mrp > rate ? mrp : (mrp && mrp === rate ? mrp : "");
       patch.priceConfirmed = false;
+    }
+    if (!form.brand && (liveProd?.kind || liveProd?.company)) {
+      patch.brand = liveProd.kind || liveProd.company;
+    }
+    if (!form.websiteCategory && liveProd) {
+      const guessed = guessCategory(liveProd);
+      if (guessed) patch.websiteCategory = guessed;
     }
     if (!form.websiteSizes.length && sigmaColourSizes.length) {
       const uniqueSizes = [...new Map(sigmaColourSizes.filter((s) => s.size).map((s) => [s.size, s])).values()];
@@ -593,6 +606,17 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
 
   const togglePriceConfirmed = (on) => {
     if (on && !(Number(form.price) > 0)) {
+      const rate = sigmaPrices?.sellingRate || sigmaPrices?.lastSale?.price || null;
+      const mrp = sigmaPrices?.mrp || sigmaPrices?.lastSale?.mrp || null;
+      if (rate) {
+        set({
+          priceConfirmed: true,
+          price: rate,
+          mrp: mrp && mrp >= rate ? mrp : "",
+        });
+        toast.success(`Filled from Sigma: ₹${rate}${mrp && mrp >= rate ? ` (MRP ₹${mrp})` : ""}. Please verify before publishing.`);
+        return;
+      }
       toast.error("Enter a selling price above 0 before confirming.");
       return;
     }
