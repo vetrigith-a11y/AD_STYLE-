@@ -15,6 +15,7 @@ import {
   STORE_TIMEZONE,
   addDays,
   isValidYmd,
+  localSqlDateTimeToUtc,
   localTodayKey,
   offlineBetween,
   offlineDateBounds,
@@ -183,17 +184,20 @@ describe("Sigma offline historical sales service", () => {
     });
 
     const { query: recentQuery } = createSpyQuery(() => [{
-      VNo: "SIB-1299",
+      VNo: "SIB-929",
       Date: new Date("2026-12-22T00:00:00.000Z"),
-      SaveDate: new Date("2026-12-22T14:25:00.000Z"),
-      amount: 1499.0,
-      items: 2,
+      SaveDate: new Date("2026-12-22T18:55:00.000Z"),
+      amount: 2204.11,
+      items: 5,
     }]);
     const recent = await offlineRecentBills(5, { query: recentQuery });
     assert.equal(recent.length, 1);
-    assert.equal(recent[0].billNo, "SIB-1299");
-    assert.equal(recent[0].amount, 1499);
-    assert.equal(recent[0].items, 2);
+    assert.equal(recent[0].billNo, "SIB-929");
+    assert.equal(recent[0].amount, 2204.11);
+    assert.equal(recent[0].items, 5);
+    // Naive IST 2026-12-22 18:55:00 -> true UTC 2026-12-22T13:25:00.000Z (displays as 22 Dec 2026, 6:55 pm IST).
+    assert.equal(recent[0].date.toISOString(), "2026-12-22T13:25:00.000Z");
+    assert.equal(localSqlDateTimeToUtc(new Date("2026-12-22T18:55:00.000Z"), "Asia/Kolkata").toISOString(), "2026-12-22T13:25:00.000Z");
     assert.equal("customer" in recent[0], false);
     assert.equal("phone" in recent[0], false);
   });

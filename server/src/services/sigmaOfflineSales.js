@@ -324,6 +324,39 @@ export async function offlineSeries(unit, since, { query = readQuery, until } = 
   return Object.fromEntries(rows.map((r) => [r.bucket, { revenue: round2(r.net), orders: n(r.bills) }]));
 }
 
+/** Converts a timezone-naive SQL datetime (read by mssql with useUTC: true) from store-local wall clock to its true UTC Date. */
+export function localSqlDateTimeToUtc(value, timeZone = STORE_TIMEZONE) {
+  if (!value) return null;
+  const text = value instanceof Date ? value.toISOString() : String(value);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
+  if (!match) return value;
+  const [, ymd, hh, mm, ss, msRaw = "0"] = match;
+  const [year, month, day] = ymd.split("-").map(Number);
+  const ms = Number(msRaw.padEnd(3, "0"));
+  const target = Date.UTC(year, month - 1, day, Number(hh), Number(mm), Number(ss), ms);
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  let instant = target;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const parts = Object.fromEntries(
+      formatter.formatToParts(new Date(instant)).map(({ type, value: v }) => [type, Number(v)]),
+    );
+    const represented = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, ms);
+    const adjustment = target - represented;
+    instant += adjustment;
+    if (adjustment === 0) break;
+  }
+  return new Date(instant);
+}
+
 /** Most recent offline bills: bill number, date, NetInvoiceAmount and item count only (ZERO PII). */
 export async function offlineRecentBills(limit = 8, { query = readQuery } = {}) {
   const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 8), 1), 50);
@@ -341,7 +374,8 @@ export async function offlineRecentBills(limit = 8, { query = readQuery } = {}) 
     ORDER BY f.Date DESC, f.ID DESC`, { limit: { type: sql.Int, value: safeLimit } });
   return rows.map((r) => ({
     billNo: r.VNo,
-    date: r.SaveDate || r.Date,
+    // Sigma stores SaveDate/Date as timezone-naive IST datetime; convert to true UTC so browsers never shift +05:30.
+    date: localSqlDateTimeToUtc(r.SaveDate || r.Date),
     amount: round2(r.amount),
     items: n(r.items),
   }));
