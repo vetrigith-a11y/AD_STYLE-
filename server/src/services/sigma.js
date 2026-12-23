@@ -10,8 +10,10 @@
  *    trailing-space differences never match a different product.
  *  - Trans_Inventory_SOM.ProductName -> Master_Inventory_Product.ID (declared foreign key).
  *  - Master_Inventory_Product.Stock = SUM(InputQty) - SUM(OutputQty) of Trans_Inventory_SOM (verified 877/877).
- * Deliberately NOT exposed: sales/billing history, prices/cost, customer columns
- * (Account, Remarks*, phone numbers), and stock movements.
+ * Deliberately NOT exposed: purchase cost (`OtherInfo4`), customer columns
+ * (Account, Remarks*, phone numbers), and sales/billing headers (`Trans_Inventory_Finance` lives in sigmaOfflineSales.js).
+ * Note: `OtherInfo3` (tentative MRP) and `OtherInfo5` (tentative selling rate) are exposed strictly as unconfirmed
+ * reference values (`confirmed: false`) until the owner verifies them against the Sigma desktop UI.
  */
 import { readQuery, sql } from "./sqlServer.js";
 
@@ -115,7 +117,35 @@ export async function listProducts({ search = "", category = "", stock = "all", 
   };
 }
 
-/** One product by EXACT id (byte-for-byte). Sigma is used only for product identification and current stock. */
+const moneyOrNull = (v) => {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+};
+
+/**
+ * Builds the read-only Sigma price reference object.
+ * Never includes purchase cost (`OtherInfo4`). Never marks prices as owner-confirmed.
+ */
+export function buildPriceReference(rateRow, lastSaleRow) {
+  return {
+    mrp: moneyOrNull(rateRow?.mrp),
+    sellingRate: moneyOrNull(rateRow?.rate),
+    confirmed: false,
+    sources: {
+      mrp: "Master_Inventory_Product.OtherInfo3 (tentative — owner verification required)",
+      sellingRate: "Master_Inventory_Product.OtherInfo5 (tentative — owner verification required)",
+      lastSale: "Trans_Inventory_SOM (latest Sales/Bill InclusivePrice & MRP)",
+    },
+    lastSale: lastSaleRow ? {
+      date: lastSaleRow.Date,
+      billNo: lastSaleRow.VNO,
+      price: moneyOrNull(lastSaleRow.InclusivePrice),
+      mrp: moneyOrNull(lastSaleRow.MRP),
+    } : null,
+  };
+}
+
+/** One product by EXACT id (byte-for-byte), with ledger balance, recent stock movements, and tentative price reference. */
 export async function getProduct(id) {
   const params = { id: { type: ID_TYPE, value: id } };
   const [row] = await readQuery(`
@@ -123,7 +153,55 @@ export async function getProduct(id) {
     FROM dbo.Master_Inventory_Product p
     WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params);
   if (!row) return null;
-  return { product: shapeProduct(row) };
+  const [ledger] = await readQuery(`
+    SELECT COUNT(*) AS lines,
+           SUM(CAST(ISNULL(InputQty, 0) AS decimal(19,3))) AS inQty,
+           SUM(CAST(ISNULL(OutputQty, 0) AS decimal(19,3))) AS outQty
+    FROM dbo.Trans_Inventory_SOM WHERE ProductName = @id`, params);
+  const movements = await readQuery(`
+    SELECT TOP (50) s.AID, s.Date, s.FormName, s.Type, s.VNO, s.Qty, s.InputQty, s.OutputQty, s.BatchNo,
+           s.Comments6 AS Size, s.Comments5 AS Colour
+    FROM dbo.Trans_Inventory_SOM s
+    WHERE s.ProductName = @id
+    ORDER BY s.Date DESC, s.AID DESC`, params);
+  // Tentative selling prices ONLY — purchase cost (OtherInfo4) is NEVER selected or exposed.
+  const [rate] = await readQuery(`
+    SELECT TRY_CAST(p.OtherInfo3 AS decimal(12,2)) AS mrp,
+           TRY_CAST(p.OtherInfo5 AS decimal(12,2)) AS rate
+    FROM dbo.Master_Inventory_Product p
+    WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params);
+  const [lastSale] = await readQuery(`
+    SELECT TOP (1) s.Date, s.VNO, s.InclusivePrice, s.MRP
+    FROM dbo.Trans_Inventory_SOM s
+    WHERE s.ProductName = @id AND s.FormName = N'Sales' AND s.Type = N'Bill'
+      AND s.OutputQty > 0 AND s.InclusivePrice > 0
+    ORDER BY s.Date DESC, s.AID DESC`, params);
+  const inQty = Number(ledger?.inQty ?? 0);
+  const outQty = Number(ledger?.outQty ?? 0);
+  return {
+    product: shapeProduct(row),
+    prices: buildPriceReference(rate, lastSale),
+    ledger: {
+      lines: Number(ledger?.lines ?? 0),
+      inQty,
+      outQty,
+      balance: inQty - outQty,
+      matchesStock: inQty - outQty === Number(row.Stock),
+    },
+    movements: (movements || []).map((m) => ({
+      id: m.AID,
+      date: m.Date,
+      form: m.FormName,
+      type: m.Type,
+      billNo: m.VNO,
+      batchNo: m.BatchNo,
+      size: clean(m.Size),
+      colour: clean(m.Colour),
+      qty: Number(m.Qty ?? 0),
+      inQty: Number(m.InputQty ?? 0),
+      outQty: Number(m.OutputQty ?? 0),
+    })),
+  };
 }
 
 /** Stock overview, plus a live re-check that Stock still equals the ledger balance for every product. */
@@ -254,11 +332,21 @@ const BATCH_LEDGER_SQL = (where) => `
   WITH l AS (
     SELECT s.ProductName, s.BatchNo,
            SUM(CAST(ISNULL(s.InputQty, 0) AS decimal(19,3))) AS inQty,
-           SUM(CAST(ISNULL(s.OutputQty, 0) AS decimal(19,3))) AS outQty
+           SUM(CAST(ISNULL(s.OutputQty, 0) AS decimal(19,3))) AS outQty,
+           SUM(CASE WHEN s.FormName = N'Sales' AND s.Type = N'Bill' THEN CAST(ISNULL(s.OutputQty, 0) AS decimal(19,3)) ELSE 0 END) AS soldQty,
+           MIN(s.Date) AS firstDate,
+           MAX(s.Date) AS lastDate
     FROM dbo.Trans_Inventory_SOM s
     WHERE ${where}
     GROUP BY s.ProductName, s.BatchNo)
-  SELECT l.* FROM l`;
+  SELECT l.*,
+         (SELECT TOP 1 x.Comments6 FROM dbo.Trans_Inventory_SOM x
+          WHERE x.BatchNo = l.BatchNo AND LTRIM(RTRIM(ISNULL(x.Comments6, N''))) <> N''
+          ORDER BY x.Date DESC, x.AID DESC) AS ledgerSize,
+         (SELECT TOP 1 x.Comments5 FROM dbo.Trans_Inventory_SOM x
+          WHERE x.BatchNo = l.BatchNo AND LTRIM(RTRIM(ISNULL(x.Comments5, N''))) <> N''
+          ORDER BY x.Date DESC, x.AID DESC) AS ledgerColour
+  FROM l`;
 
 async function batchMasterRows(productIds) {
   if (!productIds.length || !(await canReadBatchTable())) return new Map();
@@ -274,46 +362,64 @@ const clean = (v) => {
   return t && t !== "-" ? t : "";
 };
 
+/** Pure batch/size grouping helper: keeps every (colour, size) combination strictly separate. */
+export function buildBatchSummary(exactRows, masterMap, batchTableReadableFlag = false) {
+  const source = masterMap.size > 0 ? "Master_Batch" : "ledger";
+  const batches = exactRows.map((r) => {
+    const m = masterMap.get(r.BatchNo);
+    const inQty = Number(r.inQty ?? 0);
+    const outQty = Number(r.outQty ?? 0);
+    const masterSize = clean(m?.Size);
+    const masterColour = clean(m?.Colour);
+    const fallbackSize = clean(r.ledgerSize);
+    const fallbackColour = clean(r.ledgerColour);
+    const size = masterSize || fallbackSize;
+    const colour = masterColour || fallbackColour;
+    return {
+      batchNo: r.BatchNo,
+      size,
+      colour,
+      sizeFrom: masterSize ? "Master_Batch" : fallbackSize ? "bill lines" : null,
+      colourFrom: masterColour ? "Master_Batch" : fallbackColour ? "bill lines" : null,
+      inQty,
+      outQty,
+      sold: Number(r.soldQty ?? 0),
+      stock: inQty - outQty,
+      masterStock: m ? Number(m.Stock) : null,
+      firstDate: r.firstDate ?? null,
+      lastDate: r.lastDate ?? null,
+    };
+  }).sort((a, b) => a.colour.localeCompare(b.colour) || compareSizes(a.size, b.size) || a.batchNo.localeCompare(b.batchNo));
+
+  // Size-wise totals grouped strictly by (colour, size) — never merges different colours!
+  const bySize = new Map();
+  for (const b of batches) {
+    const key = `${b.colour}\u0000${b.size}`;
+    const g = bySize.get(key) || { colour: b.colour, size: b.size, stock: 0, sold: 0, batches: [] };
+    g.stock += b.stock;
+    g.sold += b.sold;
+    g.batches.push(b.batchNo);
+    bySize.set(key, g);
+  }
+  return {
+    source,
+    batchTableReadable: masterMap.size > 0 || batchTableReadableFlag,
+    total: batches.reduce((s, b) => s + b.stock, 0),
+    withoutSize: batches.filter((b) => !b.size).length,
+    withoutColour: batches.filter((b) => !b.colour).length,
+    batches,
+    sizes: [...bySize.values()],
+  };
+}
+
 /** Every batch of one product with its size, colour and live stock (ledger balance). Sorted by colour, then size. */
 export async function getBatches(id) {
   const params = { id: { type: ID_TYPE, value: id } };
   const rows = await readQuery(BATCH_LEDGER_SQL(`s.ProductName = @id`), params);
   const exact = rows.filter((r) => r.ProductName === id);
   const master = await batchMasterRows([id]);
-  const source = master.size > 0 ? "Master_Batch" : "ledger";
-  const batches = exact.map((r) => {
-    const m = master.get(r.BatchNo);
-    const inQty = Number(r.inQty ?? 0);
-    const outQty = Number(r.outQty ?? 0);
-    return {
-      batchNo: r.BatchNo,
-      size: clean(m?.Size),
-      colour: clean(m?.Colour),
-      sizeFrom: clean(m?.Size) ? "Master_Batch" : null,
-      inQty,
-      outQty,
-      stock: inQty - outQty,
-      masterStock: m ? Number(m.Stock) : null,
-    };
-  }).sort((a, b) => a.colour.localeCompare(b.colour) || compareSizes(a.size, b.size) || a.batchNo.localeCompare(b.batchNo));
-
-  // Size-wise totals (batches of the same size and colour added together).
-  const bySize = new Map();
-  for (const b of batches) {
-    const key = `${b.colour}\u0000${b.size}`;
-    const g = bySize.get(key) || { colour: b.colour, size: b.size, stock: 0, batches: [] };
-    g.stock += b.stock;
-    g.batches.push(b.batchNo);
-    bySize.set(key, g);
-  }
-  return {
-    source,
-    batchTableReadable: master.size > 0 || (await canReadBatchTable()),
-    total: batches.reduce((s, b) => s + b.stock, 0),
-    withoutSize: batches.filter((b) => !b.size).length,
-    batches,
-    sizes: [...bySize.values()],
-  };
+  const readable = master.size > 0 || (await canReadBatchTable());
+  return buildBatchSummary(exact, master, readable);
 }
 
 /** Exact size, colour and stock of the given batch numbers (exact match). Map batchNo -> { productId, size, colour, stock }. */
@@ -335,8 +441,8 @@ export async function batchesByNos(batchNos) {
     out.set(r.BatchNo, {
       batchNo: r.BatchNo,
       productId: r.ProductName,
-      size: clean(m?.Size),
-      colour: clean(m?.Colour),
+      size: clean(m?.Size) || clean(r.ledgerSize),
+      colour: clean(m?.Colour) || clean(r.ledgerColour),
       stock: Number(r.inQty ?? 0) - Number(r.outQty ?? 0),
     });
   }
@@ -386,27 +492,40 @@ export async function suggestBatches(term) {
   return [...info.values()];
 }
 
-/** Sizes currently in stock for each product id (for the product list). Map id -> [{ size, colour, stock }]. */
+/** Pure helper: groups in-stock ledger rows strictly by (colour, size) so colours are never combined. */
+export function groupSizesInStockByProduct(rows, masterMap, validIds) {
+  const allowed = validIds instanceof Set ? validIds : new Set(validIds);
+  const out = new Map();
+  for (const r of rows) {
+    if (!allowed.has(r.ProductName)) continue;
+    const stock = Number(r.inQty ?? 0) - Number(r.outQty ?? 0);
+    if (stock <= 0) continue;
+    const m = masterMap.get(r.BatchNo);
+    const masterSize = clean(m?.Size);
+    const masterColour = clean(m?.Colour);
+    const size = masterSize || clean(r.ledgerSize);
+    const colour = masterColour || clean(r.ledgerColour);
+    const source = (masterSize || masterColour) ? "Master_Batch" : (size || colour) ? "bill lines" : null;
+    const list = out.get(r.ProductName) || [];
+    const same = list.find((x) => x.colour === colour && x.size === size);
+    if (same) same.stock += stock;
+    else list.push({ colour, size, stock, source });
+    out.set(r.ProductName, list);
+  }
+  for (const list of out.values()) {
+    list.sort((a, b) => a.colour.localeCompare(b.colour) || compareSizes(a.size, b.size));
+  }
+  return out;
+}
+
+/** Sizes currently in stock for each product id (for the product list). Map id -> [{ colour, size, stock, source }]. */
 export async function sizesInStockByIds(ids) {
   const unique = [...new Set(ids.filter((id) => typeof id === "string" && id.length > 0 && id.length <= 16))].slice(0, 100);
   if (!unique.length) return new Map();
   const params = Object.fromEntries(unique.map((id, j) => [`id${j}`, { type: ID_TYPE, value: id }]));
   const rows = await readQuery(BATCH_LEDGER_SQL(`s.ProductName IN (${unique.map((_, j) => `@id${j}`).join(", ")})`), params);
   const master = await batchMasterRows(unique);
-  const out = new Map();
-  for (const r of rows) {
-    if (!unique.includes(r.ProductName)) continue;
-    const stock = Number(r.inQty ?? 0) - Number(r.outQty ?? 0);
-    if (stock <= 0) continue;
-    const m = master.get(r.BatchNo);
-    const size = clean(m?.Size);
-    const list = out.get(r.ProductName) || [];
-    const same = list.find((x) => x.size === size);
-    if (same) same.stock += stock; else list.push({ size, stock });
-    out.set(r.ProductName, list);
-  }
-  for (const list of out.values()) list.sort((a, b) => compareSizes(a.size, b.size));
-  return out;
+  return groupSizesInStockByProduct(rows, master, unique);
 }
 
 /** Errors that mean "SQL Server is unreachable or refused us": mapped to 503 by the API. */

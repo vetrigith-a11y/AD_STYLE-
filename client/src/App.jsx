@@ -8,6 +8,7 @@ import LoginPage from "./pages/Login.jsx";
 const Dashboard = lazy(() => import("./pages/Dashboard.jsx"));
 const Products = lazy(() => import("./pages/Products.jsx"));
 const ProductForm = lazy(() => import("./pages/ProductForm.jsx"));
+const ProductAddFromSigma = lazy(() => import("./pages/ProductAddFromSigma.jsx"));
 const Categories = lazy(() => import("./pages/Categories.jsx"));
 const Orders = lazy(() => import("./pages/Orders.jsx"));
 const OrderDetail = lazy(() => import("./pages/OrderDetail.jsx"));
@@ -68,7 +69,7 @@ export default function App() {
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={page(Dashboard)} />
         <Route path="products" element={page(Products)} />
-        <Route path="products/new" element={page(ProductForm, "catalog:write")} />
+        <Route path="products/new" element={page(ProductAddFromSigma, "catalog:write")} />
         <Route path="products/:id" element={page(ProductForm)} />
         <Route path="categories" element={page(Categories)} />
         <Route path="orders" element={page(Orders)} />

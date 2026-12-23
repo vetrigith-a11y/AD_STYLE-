@@ -12,7 +12,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
  * Uploads images to the admin API and returns their URLs.
  * value: string[] of URLs. multiple=false keeps a single image.
  */
-export default function ImageUploader({ value = [], onChange, multiple = true, max = 8, aspect = "aspect-square", label = "Upload images" }) {
+export default function ImageUploader({ value = [], onChange, multiple = true, max = 8, aspect = "aspect-square", label = "Upload images", uploadPath = "/uploads" }) {
   const input = useRef(null);
   const toast = useToast();
   const [uploading, setUploading] = useState(false);
@@ -30,7 +30,7 @@ export default function ImageUploader({ value = [], onChange, multiple = true, m
     if (!files.length) return undefined;
     setUploading(true);
     try {
-      const uploaded = await api.upload(files);
+      const uploaded = await api.upload(files, uploadPath);
       const urls = uploaded.map((file) => file.url);
       onChange(multiple ? [...value, ...urls] : urls.slice(0, 1));
     } catch (error) {

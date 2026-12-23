@@ -36,9 +36,18 @@ describe("MongoDB and Sigma data boundaries", () => {
     assert.doesNotMatch(storefront, /\b(Order|Product|Coupon|StockMovement|PaymentWebhookEvent)\.(create|find|findById|update|delete)/);
   });
 
-  it("restricts the application Sigma service to physical inventory queries", async () => {
+  it("restricts the application Sigma service to read-only inventory queries and excludes purchase cost", async () => {
     const sigma = await source("server/src/services/sigma.js");
-    assert.doesNotMatch(sigma, /Trans_Inventory_Finance|OtherInfo3|OtherInfo5|InclusivePrice|lastSale|offlineSales|s\.FormName\s*=\s*N'Sales'/);
+    const sigmaCode = sigma
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/[^\n]*/g, " ");
+    // Purchase cost (OtherInfo4), customer PII, and billing headers (Trans_Inventory_Finance) must NEVER be read here.
+    assert.doesNotMatch(sigmaCode, /Trans_Inventory_Finance|offlineSales|\bOtherInfo4\b|\bCostRate\b|\bProfit\b|\bRemarks\d*|\bAccount\b|\bPhone\b|\bMobile\b/i);
+    // Strictly read-only: no SQL write or DDL statements in sigma.js.
+    assert.doesNotMatch(sigmaCode, /\b(INSERT|UPDATE|DELETE|MERGE|ALTER|DROP|TRUNCATE|CREATE)\b/i);
+    // Tentative price mappings must remain explicitly unconfirmed.
+    assert.match(sigmaCode, /confirmed:\s*false/);
+    assert.match(sigmaCode, /tentative/i);
   });
 
   it("routes Sigma offline sales strictly through the read-only sales service and keeps mapping blocked", async () => {
@@ -58,8 +67,12 @@ describe("MongoDB and Sigma data boundaries", () => {
     assert.doesNotMatch(offlineCode, /WHERE[\s\S]*Authendication/i);
   });
 
-  it("removes historical movement fields from Sigma batch and product responses", async () => {
+  it("keeps Sigma batch and size helpers free of write statements and colour-merging", async () => {
     const sigma = await source("server/src/services/sigma.js");
-    assert.doesNotMatch(sigma, /firstDate|lastDate|soldQty|ledgerSize|ledgerColour/m);
+    assert.match(sigma, /x\.colour === colour && x\.size === size/);
+    assert.match(sigma, /Comments6/);
+    assert.match(sigma, /Comments5/);
+    assert.match(sigma, /withoutColour/);
+    assert.match(sigma, /withoutSize/);
   });
 });

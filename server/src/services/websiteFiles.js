@@ -20,7 +20,9 @@ import { badRequest } from "../utils/http.js";
 const siteRoot = resolve(env.serverRoot, process.env.WEBSITE_DIR || "../ad-styles-website");
 const isReactSite = existsSync(resolve(siteRoot, "public/assets"));
 export const assetsDir = isReactSite ? resolve(siteRoot, "public/assets") : siteRoot;
-const webPrefix = isReactSite ? "/assets" : "";
+// Always emit canonical /assets/* web paths so uploads pass Zod validation, previews, and storefront proxying
+// even when WEBSITE_DIR points to a standalone storage volume without a public/assets subfolder (e.g. Railway).
+const webPrefix = "/assets";
 export const PRODUCTS_FOLDER = "products";
 export const MODELS_FOLDER = "3d-models";
 const trashRoot = resolve(siteRoot, "_deleted-files");
@@ -37,9 +39,10 @@ const webPathOf = (absolute) => `${webPrefix}/${relative(assetsDir, absolute).sp
 /** Web path -> absolute file path, only for files inside products/ or 3d-models/ (anything else is refused). */
 export function fileOfWebPath(webPath) {
   const p = String(webPath || "");
-  const re = new RegExp(`^${webPrefix}/(${PRODUCTS_FOLDER}|${MODELS_FOLDER})/[A-Za-z0-9._/-]+$`);
-  if (!re.test(p) || p.includes("..")) return null;
-  const absolute = resolve(assetsDir, p.slice(webPrefix.length + 1));
+  if (!/^\/assets\/(products|3d-models)\/[A-Za-z0-9._/-]+$/.test(p) || p.includes("..")) return null;
+  const rel = p.slice(webPrefix.length + 1);
+  if (!rel || rel.startsWith("/")) return null;
+  const absolute = resolve(assetsDir, rel);
   return absolute.startsWith(assetsDir + sep) ? absolute : null;
 }
 

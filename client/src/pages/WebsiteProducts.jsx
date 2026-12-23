@@ -1,7 +1,8 @@
-import { Eye, EyeOff, Globe, Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { Box, Check, Eye, EyeOff, ExternalLink, Globe, Info, Loader2, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
+import ImageUploader from "../components/ui/ImageUploader.jsx";
 import {
   Badge, Button, CardHeader, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, Segmented, Select, Skeleton,
   Table, Td, Textarea, Th, Thumb, Toggle, Tr, cx,
@@ -9,8 +10,15 @@ import {
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { money, num } from "../lib/format.js";
-import { useApi, useDebounced } from "../lib/hooks.js";
+import { useApi } from "../lib/hooks.js";
 import { useToast } from "../lib/toast.jsx";
+
+/*
+ * Website products (ad-styles-website), stored in SQL Server: database AD_STYLE_WEBSITE (API: /website-products).
+ * Photos are saved under products/<SigmaID>/ and 3D models under 3d-models/<SigmaID>.glb, always stored as
+ * canonical /assets/products/... and /assets/3d-models/... paths.
+ * Stock is never entered here: it comes live from the linked Sigma product (read-only).
+ */
 
 export const WEBSITE_CATEGORIES = [
   { value: "shirts", label: "Shirts" },
@@ -21,28 +29,24 @@ export const WEBSITE_CATEGORIES = [
 ];
 const CATEGORY_LABEL = Object.fromEntries(WEBSITE_CATEGORIES.map((c) => [c.value, c.label]));
 
-const IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/avif";
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_MODEL_BYTES = 100 * 1024 * 1024;
-
-/**
- * Preview URL for image and 3D paths saved in AD_STYLE_WEBSITE.
- * The API serves img/ & models/ under /website-files/* and saved uploads under /website-files/assets/*.
- */
+/** Website-folder paths -> admin preview URLs (the API serves the website's files under /website-files). */
 export const previewSrc = (src) => {
-  const value = String(src || "");
-  if (!value) return "";
-  if (/^(img|models)\//.test(value)) return `/website-files/${value}`;
-  if (/^\/assets\/(products|3d-models)\//.test(value)) return `/website-files${value}`;
-  return value;
+  const s = String(src || "");
+  if (!s) return "";
+  if (/^(img|models)\//.test(s)) return `/website-files/${s}`;
+  if (/^\/assets\/(products|3d-models)\//.test(s)) return `/website-files${s}`;
+  if (s.startsWith("/assets/images/")) return `/website-files/img/${s.slice(15)}`;
+  if (s.startsWith("/assets/models/")) return `/website-files/models/${s.slice(15)}`;
+  return s;
 };
 
+const filesPath = (sigmaId) => `/website-products/files/${encodeURIComponent(sigmaId)}`;
+const kb = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`);
 const blankColour = () => ({ name: "", hex: "#cccccc", rack: "", images: [] });
 
-/** Form state from a SQL website product returned by /api/admin/website-products. */
 function formOf(p) {
   return {
-    websiteCategory: p.websiteCategory || "shirts",
+    websiteCategory: p.websiteCategory || "",
     displayName: p.displayName || p.name || "",
     sku: p.sku || "",
     colour: p.colour || "",
@@ -52,7 +56,7 @@ function formOf(p) {
     fabric: p.fabric || "",
     fit: p.fit || "",
     details: (p.details || []).map((d) => ({ ...d })),
-    price: p.price ?? "",
+    price: p.price ? p.price : "",
     mrp: p.compareAtPrice || "",
     priceConfirmed: p.priceConfirmed === true,
     websiteSizes: (p.websiteSizes || []).map((s) => ({ size: s.size })),
@@ -77,10 +81,76 @@ function formOf(p) {
   };
 }
 
-/** Request body for PATCH /api/admin/website-products/:id (matches strict Zod schema). */
+function guessCategory(product) {
+  const text = `${product.variety || ""} ${product.category || ""} ${product.shortName || ""}`.toUpperCase();
+  if (/JEAN/.test(text)) return "jeans";
+  if (/T[\s-]?SHIRT|TEE\b/.test(text)) return "tshirts";
+  if (/SHIRT/.test(text)) return "shirts";
+  if (/TROUSER|PANT|CARGO|CHINO/.test(text)) return "trousers";
+  if (/SHOE|FOOTWEAR|SNEAKER|SANDAL|CHAPPAL/.test(text)) return "shoes";
+  return "";
+}
+
+const COLOUR_HEX = [
+  [/SKY|LIGHT ?BLUE|L\.?BLUE/, "#87ceeb"], [/N\.?BLUE|NAVY/, "#1f2a52"], [/ROYAL/, "#2a4fbf"], [/BLUE/, "#2f5fb3"],
+  [/BLACK|BLK/, "#111111"], [/WHITE|WHT/, "#f5f5f5"], [/OFF ?WHITE|CREAM|IVORY/, "#f3ecd9"],
+  [/D(ARK)?\.? ?GREY|CHARCOAL/, "#3d3f45"], [/GREY|GRAY/, "#8a8d93"], [/SILVER/, "#c0c0c0"],
+  [/MAROON|MEROON|WINE/, "#6b1726"], [/RED/, "#c62828"], [/PINK/, "#f2a5c0"], [/PEACH/, "#ffcba4"], [/ORANGE/, "#f57c00"],
+  [/YELLOW|MUSTARD/, "#e0b020"], [/L\.?GRN|LIGHT ?GREEN|MINT/, "#9ed9a5"], [/OLIVE/, "#6b6b2f"], [/BOTTLE|D\.?GREEN|DARK ?GREEN/, "#1f4d2b"], [/GREEN|GRN/, "#2e7d32"],
+  [/LAVENDER|LILAC/, "#b9a7e0"], [/PURPLE|VIOLET/, "#6a3d9a"], [/BEIGE|KHAKI|SAND/, "#d8c3a0"],
+  [/D(ARK)?\.? ?TAN/, "#8b5a2b"], [/TAN|CAMEL/, "#c19a6b"], [/BROWN|COFFEE|CHOCO/, "#5d4037"], [/GOLD/, "#c9a227"],
+];
+export const guessHex = (name) => {
+  const n = String(name || "").toUpperCase();
+  return COLOUR_HEX.find(([re]) => re.test(n))?.[1] || "#cccccc";
+};
+
+const SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "2XL", "3XL", "XXXL", "4XL", "5XL", "6XL"];
+function compareSizes(a, b) {
+  const x = String(a).toUpperCase();
+  const y = String(b).toUpperCase();
+  const nx = /^\d+(\.\d+)?$/.test(x) ? Number(x) : null;
+  const ny = /^\d+(\.\d+)?$/.test(y) ? Number(y) : null;
+  if (nx != null && ny != null) return nx - ny;
+  if (nx != null || ny != null) return nx != null ? -1 : 1;
+  const ix = SIZE_ORDER.indexOf(x);
+  const iy = SIZE_ORDER.indexOf(y);
+  if (ix >= 0 && iy >= 0) return ix - iy;
+  if (ix >= 0 || iy >= 0) return ix >= 0 ? -1 : 1;
+  return x.localeCompare(y);
+}
+
+const isRealColour = (c) => c && !/^(ALL|-|NONE|NEUTRAL)$/i.test(c.trim());
+
+function sigmaFormOf(product) {
+  return {
+    websiteCategory: guessCategory(product),
+    displayName: product.shortName || product.name || "",
+    sku: product.id || "",
+    colour: "",
+    brand: product.company || "",
+    badge: "",
+    description: "",
+    fabric: "",
+    fit: "",
+    details: product.model ? [{ label: "Model", value: product.model }] : [],
+    price: "",
+    mrp: "",
+    priceConfirmed: false,
+    websiteSizes: [],
+    colours: [],
+    images: { card: "", gallery: [], railCutout: "", detail: "" },
+    model3d: null,
+    websiteVisible: false,
+    featuredOnRail: false,
+    railOrder: 0,
+  };
+}
+
 function bodyOf(f) {
   const number = (v) => (v === "" || v === null || v === undefined ? null : Number(v));
-  const payload = {
+  return {
+    ...(f.websiteCategory ? { websiteCategory: f.websiteCategory } : {}),
     displayName: f.displayName,
     sku: f.sku,
     colour: f.colour,
@@ -101,235 +171,452 @@ function bodyOf(f) {
     featuredOnRail: f.featuredOnRail,
     railOrder: Number(f.railOrder) || 0,
   };
-  if (f.websiteCategory) payload.websiteCategory = f.websiteCategory;
-  return payload;
 }
 
-/** Uploads product photos into products/<SigmaID>/ via POST /api/admin/website-products/files/:sigmaId/photos. */
-function ProductPhotoUpload({ sigmaId, multiple = true, max = 12, label = "Upload photos", disabled, onUploaded }) {
-  const inputRef = useRef(null);
+function ImageDiscoveryPanel({ productId, sigmaId, form, set, photosPath, readOnly }) {
   const toast = useToast();
-  const [uploading, setUploading] = useState(false);
+  const [results, setResults] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [referenceOverride, setReferenceOverride] = useState("");
+  const [selected, setSelected] = useState(() => new Set());
+  const [rejected, setRejected] = useState(() => new Set());
+  const [dimensions, setDimensions] = useState({});
+  const referenceImageSrc = referenceOverride || form.images.card
+    || form.colours.find((colour) => colour.images.length)?.images[0]?.src
+    || form.images.detail || form.images.gallery[0] || "";
+  const visibleMatches = results?.possibleMatches.filter((candidate) => !rejected.has(candidate.id)) || [];
+  const selectedCount = visibleMatches.filter((candidate) => selected.has(candidate.id)).length;
+  const model = form.details.find((detail) => /^model(?:\s*(?:no|number|#))?$/i.test(detail.label.trim()))?.value
+    || results?.target.model || "";
+  const design = form.details.find((detail) => /^(design|pattern|print|graphic|motif)$/i.test(detail.label.trim()))?.value
+    || results?.target.design || "";
 
-  const handleFiles = async (fileList) => {
-    let files = Array.from(fileList || []);
-    if (!files.length || !sigmaId) return;
-    const tooBig = files.filter((file) => file.size > MAX_IMAGE_BYTES);
-    if (tooBig.length) toast.error(`${tooBig.map((file) => file.name).join(", ")} ${tooBig.length === 1 ? "is" : "are"} over 5 MB.`);
-    files = files.filter((file) => file.size <= MAX_IMAGE_BYTES).slice(0, multiple ? max : 1);
-    if (!files.length) return;
-    setUploading(true);
+  const discover = async () => {
+    setLoading(true);
+    setError("");
     try {
-      const form = new FormData();
-      for (const file of files) form.append("images", file);
-      const data = await api.post(`/website-products/files/${encodeURIComponent(sigmaId)}/photos`, form);
-      const urls = (data.files || []).map((file) => file.url).filter(Boolean);
-      if (urls.length) {
-        onUploaded(urls);
-        toast.success(`${urls.length} photo${urls.length === 1 ? "" : "s"} uploaded.`);
-      }
+      const data = await api.post(`/website-products/${productId}/image-discovery`, { referenceImageSrc });
+      setResults(data);
+      setSelected(new Set());
+      setRejected(new Set());
+      setDimensions({});
     } catch (err) {
+      setError(err.message || "Image discovery failed.");
       toast.error(err);
     } finally {
-      setUploading(false);
-      if (inputRef.current) inputRef.current.value = "";
+      setLoading(false);
     }
+  };
+  const toggleSelected = (id) => setSelected((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const reject = (id) => {
+    setRejected((current) => new Set([...current, id]));
+    setSelected((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
   };
 
   return (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        icon={uploading ? Loader2 : Upload}
-        loading={uploading}
-        disabled={disabled || !sigmaId}
-        onClick={() => inputRef.current?.click()}
-      >
-        {uploading ? "Uploading…" : label}
-      </Button>
-      <input
-        ref={inputRef}
-        type="file"
-        accept={IMAGE_ACCEPT}
-        multiple={multiple}
-        className="hidden"
-        onChange={(event) => handleFiles(event.target.files)}
+    <section className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/[0.08]">
+      <CardHeader
+        title="AI Find Exact Product Images"
+        subtitle="Uses the reference photo for Web Detection and the saved product details as the verification target. Results are leads, never automatic exact matches."
+        icon={Search}
+        actions={<Button size="sm" variant="primary" icon={Search} loading={loading} disabled={loading || readOnly || !referenceImageSrc || !productId} onClick={discover}>Find images</Button>}
       />
-    </>
+      {referenceImageSrc ? (
+        <div className="mt-3 flex items-center gap-3 text-xs text-ink-3">
+          <Thumb src={previewSrc(referenceImageSrc)} className="size-14 rounded-lg" />
+          <span>
+            Reference photo · Brand: {form.brand || results?.target.brand || "not recorded"} · Product: {form.displayName || results?.target.name || "not recorded"}
+            {" · "}Model: {model || "not recorded"} · Design: {design || "not recorded"}
+            {" · "}Colour: {form.colour || results?.target.colour || "not recorded"} · Sigma {sigmaId}
+          </span>
+        </div>
+      ) : (
+        <div className="mt-3 rounded-xl bg-black/20 p-3">
+          <p className="mb-2 text-sm text-ink-2">This product has no reference photo. Upload one to this product folder to search.</p>
+          <ImageUploader
+            value={[]}
+            multiple={false}
+            label="Upload reference photo"
+            uploadPath={photosPath}
+            onChange={(urls) => {
+              const src = urls[0];
+              if (!src) return;
+              setReferenceOverride(src);
+              set({ images: { ...form.images, card: src } });
+            }}
+          />
+        </div>
+      )}
+      {error && <p role="alert" className="mt-3 rounded-xl bg-[#ff9292]/10 px-3 py-2 text-xs text-[#ff9292]">{error}</p>}
+      {results && (
+        <div className="mt-4 space-y-4">
+          <div className="rounded-xl bg-[#ffb45c]/10 px-3 py-2 text-xs text-ink-2 ring-1 ring-[#ffb45c]/20">
+            {results.notice}
+            {results.target.missingFields.length > 0 && (
+              <span className="mt-1 block text-[#ffcf91]">
+                Exact matching cannot be verified: the existing record has no {results.target.missingFields.join(", ")} information.
+              </span>
+            )}
+          </div>
+          <div>
+            <p className="mb-2 text-sm font-semibold text-ink">Possible matches for manual verification</p>
+            {visibleMatches.length === 0 ? (
+              <p className="text-xs text-ink-3">No possible images were returned for this reference.</p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {visibleMatches.map((candidate) => (
+                  <article key={candidate.id} className="overflow-hidden rounded-xl bg-black/25 ring-1 ring-white/[0.08]">
+                    <a href={candidate.imageUrl} target="_blank" rel="noreferrer" referrerPolicy="no-referrer" className="block bg-black/20">
+                      <img
+                        src={candidate.imageUrl}
+                        alt="Possible product image preview"
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="h-52 w-full object-contain"
+                        onLoad={(event) => {
+                          const { naturalWidth, naturalHeight } = event.currentTarget;
+                          setDimensions((current) => ({ ...current, [candidate.id]: `${naturalWidth} × ${naturalHeight}px` }));
+                        }}
+                      />
+                    </a>
+                    <div className="space-y-2 p-3 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="rounded-full bg-[#ffb45c]/10 px-2 py-1 text-[#ffcf91]">Possible · not verified</span>
+                        <span className="text-right text-ink-3">{candidate.matchType.replaceAll("_", " ")}</span>
+                      </div>
+                      {candidate.sourceTitle && <p className="line-clamp-2 text-ink-2">{candidate.sourceTitle}</p>}
+                      <p className="text-ink-3">Image quality: {dimensions[candidate.id] || "not reported"} · Usage permission: unknown</p>
+                      <a href={candidate.sourceUrl} target="_blank" rel="noreferrer" referrerPolicy="no-referrer" className="inline-flex items-center gap-1 text-accent-2 hover:underline">
+                        {candidate.sourceWebsite} <ExternalLink className="size-3" />
+                      </a>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <Button size="sm" variant="ghost" icon={selected.has(candidate.id) ? Check : Plus} onClick={() => toggleSelected(candidate.id)}>
+                          {selected.has(candidate.id) ? "Deselect" : "Select"}
+                        </Button>
+                        <Button size="sm" variant="ghost" icon={X} onClick={() => reject(candidate.id)}>Reject</Button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" icon={Plus} disabled title="Google Web Detection does not provide image reuse permissions.">
+              Add to Product Gallery
+            </Button>
+            <span className="text-xs text-ink-3">
+              {selectedCount ? `${selectedCount} selected for review. ` : ""}
+              Google results cannot be imported until reuse rights are verified.
+            </span>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
-function PathOrUpload({ sigmaId, value, onChange, label, hint, disabled }) {
+function PathOrUpload({ value, onChange, label, hint, error, uploadPath, disabled }) {
   return (
-    <Field label={label} hint={hint || "Upload a photo, or type a path in the website's img/ folder (e.g. img/shirt-black.webp)."}>
+    <Field label={label} error={error} hint={hint || "Upload a photo (saved under /assets/products/<SigmaID>/), or enter an https:// link or website-folder path."}>
       <div className="flex items-start gap-3">
         <Thumb src={previewSrc(value)} className="size-14 shrink-0 rounded-xl" />
         <div className="min-w-0 flex-1 space-y-2">
-          <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="img/… or /assets/products/…" />
-          <ProductPhotoUpload
-            sigmaId={sigmaId}
-            multiple={false}
-            label="Upload"
-            disabled={disabled}
-            onUploaded={(urls) => urls[0] && onChange(urls[0])}
-          />
+          <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="/assets/products/… or https://…" />
+          {!disabled && uploadPath && (
+            <ImageUploader value={[]} multiple={false} label="Upload" uploadPath={uploadPath} onChange={(urls) => urls[0] && onChange(urls[0])} />
+          )}
         </div>
       </div>
     </Field>
   );
 }
 
-function SigmaStockInfo({ sigmaId }) {
-  const { data: live, error: liveError } = useApi(sigmaId ? `/sigma/products/${encodeURIComponent(sigmaId)}` : null);
+function SigmaInfo({ sigmaId }) {
+  const { data, error } = useApi(sigmaId ? `/sigma/products/${encodeURIComponent(sigmaId)}` : null);
   return (
-    <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/[0.07]">
-      <p className="text-sm font-semibold text-ink">Live stock from Sigma (read-only)</p>
-      <p className="mb-2 text-xs text-ink-3">Every SQL website product is tied to one original Sigma product. Stock is never stored here or written back to Sigma.</p>
-      <div className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
-        <Badge tone="ok" dot>{sigmaId || "Unlinked"}</Badge>
-        {!sigmaId ? (
-          <span>No Sigma product ID.</span>
-        ) : liveError ? (
-          <span>{liveError.status === 503 ? "Sigma is offline right now; the website will show “Ask in store for stock”." : liveError.message}</span>
-        ) : !live ? (
-          <span>Checking live stock…</span>
-        ) : (
-          <span>
-            <b className="text-ink">{live.product.shortName || live.product.name}</b> · stock <b className="text-ink">{num(live.product.stock)}</b>
-            {!live.product.status && <Badge tone="bad" className="ml-2">Inactive in Sigma: hidden on the website</Badge>}
-          </span>
-        )}
+    <div className="rounded-2xl bg-white/[0.04] p-4 text-sm ring-1 ring-white/[0.07]">
+      <p className="font-semibold text-ink">Original Sigma product</p>
+      <p className="mt-1 text-ink-2">
+        Sigma ID <b className="font-mono text-ink">{sigmaId || "—"}</b>{" · "}
+        {error ? (error.status === 503 ? "Sigma is offline right now; the website shows “Ask in store for stock”." : error.message)
+          : !data ? "Checking live stock…"
+            : <><b className="text-ink">{data.product.shortName || data.product.name}</b> · live stock <b className="text-ink">{num(data.product.stock)}</b>{!data.product.status && <Badge tone="bad" className="ml-2">Inactive in Sigma</Badge>}</>}
+      </p>
+      <p className="mt-1 text-xs text-ink-3">Stock is read live from Sigma (read-only) and is never saved in the website database.</p>
+    </div>
+  );
+}
+
+function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }) {
+  const toast = useToast();
+  const input = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const { data: fileInfo, reload } = useApi(sigmaId ? filesPath(sigmaId) : null);
+  const onDisk = fileInfo?.model;
+  useEffect(() => {
+    if (onDisk?.url && !value?.glbUrl) onChange({ kind: "tryon", validated: false, glbUrl: onDisk.url });
+  }, [onDisk?.url]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const upload = async (file) => {
+    if (!file) return;
+    if (!/\.glb$/i.test(file.name)) return toast.error("Choose a .glb file.");
+    if (file.size > 100 * 1024 * 1024) return toast.error("The 3D model must be 100 MB or smaller.");
+    setBusy(true);
+    try {
+      const res = await api.uploadFile(`${filesPath(sigmaId)}/model`, file, "model");
+      onChange({ kind: value?.kind || "tryon", validated: false, glbUrl: res.file.url });
+      toast.success(res.file.replaced ? "3D model replaced (old file moved to _deleted-files)." : `3D model saved as ${res.file.url}.`);
+      reload();
+      if (productId) onSaved?.();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+    return undefined;
+  };
+  const remove = async () => {
+    if (!window.confirm(`Remove the 3D model of ${sigmaId}?\n\nThe file is moved to _deleted-files (not destroyed).`)) return;
+    setBusy(true);
+    try {
+      await api.del(`${filesPath(sigmaId)}/model`);
+      onChange(null);
+      toast.success("3D model removed.");
+      reload();
+      if (productId) onSaved?.();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/[0.07]">
+      <CardHeader title="3D model (.glb)" subtitle={`Saved separately as 3d-models/${sigmaId || "<SigmaID>"}.glb. Shown on the website only when marked “Validated”.`} className="mb-3" />
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="grid size-12 place-items-center rounded-xl bg-black/30 ring-1 ring-white/10"><Box className="size-5 text-ink-3" /></span>
+        <div className="min-w-0 flex-1">
+          {value?.glbUrl ? (
+            <p className="truncate text-sm text-ink"><a className="underline decoration-white/30 hover:decoration-white" href={previewSrc(value.glbUrl)} target="_blank" rel="noreferrer">{value.glbUrl}</a>{onDisk ? <span className="text-ink-3"> · {kb(onDisk.size)}</span> : null}</p>
+          ) : <p className="text-sm text-ink-3">No 3D model yet.</p>}
+        </div>
+        <Button size="sm" icon={busy ? Loader2 : Upload} disabled={disabled || busy || !sigmaId} onClick={() => input.current?.click()}>{value?.glbUrl ? "Replace .glb" : "Upload .glb"}</Button>
+        {value?.glbUrl && <Button size="sm" variant="ghost" icon={Trash2} disabled={disabled || busy} onClick={remove}>Remove</Button>}
+        <input ref={input} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Field label="3D type"><Select value={value?.kind || "tryon"} disabled={disabled || !value} onChange={(e) => onChange({ ...value, kind: e.target.value })}><option value="tryon">Try-on (on the avatar)</option><option value="display">Display only</option></Select></Field>
+        <Toggle checked={Boolean(value?.validated)} disabled={disabled || !value} onChange={(validated) => onChange({ ...value, validated })} label="Validated" description="Switch on after checking the model in the 3D Studio." />
       </div>
     </div>
   );
 }
 
-function CreateFromSigmaModal({ initialSigmaId = "", onClose, onCreated }) {
-  const toast = useToast();
-  const [sigmaId, setSigmaId] = useState(initialSigmaId);
-  const [displayName, setDisplayName] = useState("");
-  const [sku, setSku] = useState("");
-  const [websiteCategory, setWebsiteCategory] = useState("shirts");
-  const [price, setPrice] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [errors, setErrors] = useState({});
-  const prefilledForRef = useRef("");
-
-  const trimmed = sigmaId.trim();
-  const debounced = useDebounced(trimmed.length >= 3 ? trimmed : "", 350);
-  const { data: preview, error: previewError, loading: previewLoading } = useApi(
-    debounced ? `/sigma/products/${encodeURIComponent(debounced)}` : null,
-  );
-  const previewOk = Boolean(debounced && debounced === trimmed && preview?.product && preview.product.id === trimmed);
-
-  useEffect(() => {
-    if (!previewOk || prefilledForRef.current === preview.product.id) return;
-    prefilledForRef.current = preview.product.id;
-    setDisplayName(preview.product.shortName || preview.product.name || "");
-    setSku(String(preview.product.id).replace(/[^A-Za-z0-9._-]/g, "-").toUpperCase());
-  }, [previewOk, preview]);
-
-  const submit = async () => {
-    if (!previewOk) return;
-    setSaving(true);
-    setErrors({});
-    try {
-      const payload = {
-        displayName: displayName.trim(),
-        sku: sku.trim().toUpperCase(),
-        websiteCategory,
-        ...(price !== "" ? { price: Number(price) } : {}),
-        websiteVisible: false,
-      };
-      const result = await api.post(`/website-products/from-sigma/${encodeURIComponent(trimmed)}`, payload);
-      toast.success(`Added ${result.product.displayName || result.product.name} as a hidden website draft.`);
-      onCreated(result.product);
-    } catch (err) {
-      setErrors(err.fields || {});
-      toast.error(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
+/**
+ * Tentative Sigma reference prices (read-only; never includes purchase cost OtherInfo4).
+ * Copying a reference price does NOT auto-confirm it — the owner must confirm before customers see it.
+ */
+function SigmaPriceBox({ prices, loading, current, onUse, disabled }) {
+  const inr = (v) => `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  const last = prices?.lastSale;
+  const choices = [
+    prices?.sellingRate && {
+      key: "rate",
+      title: "Sigma selling rate (tentative · OtherInfo5)",
+      price: prices.sellingRate,
+      mrp: prices.mrp,
+      note: prices.mrp ? `Tentative MRP (OtherInfo3): ${inr(prices.mrp)}` : "Verify in Sigma before confirming",
+    },
+    last?.price && {
+      key: "bill",
+      title: "Last bill price",
+      price: last.price,
+      mrp: last.mrp || prices?.mrp,
+      note: `${last.billNo} · ${new Date(last.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}${last.mrp ? ` · MRP ${inr(last.mrp)}` : ""}`,
+    },
+  ].filter(Boolean);
   return (
-    <Modal
-      open
-      onClose={onClose}
-      size="md"
-      title="Add website product from Sigma"
-      subtitle="Creates a hidden draft in AD_STYLE_WEBSITE linked to the exact Sigma product ID."
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={saving} disabled={!previewOk || !displayName.trim() || !sku.trim()} onClick={submit}>Create draft</Button></>}
-    >
-      <div className="space-y-4">
-        <Field label="Sigma product ID (exact)" hint="Letters, hyphens and case must match Sigma exactly (e.g. BA-3243).">
-          <Input value={sigmaId} onChange={(e) => setSigmaId(e.target.value)} maxLength={16} className="font-mono" placeholder="e.g. BA-3243" autoFocus={!initialSigmaId} />
-        </Field>
-        {trimmed && (
-          <p className="rounded-xl bg-black/20 px-3 py-2 text-sm text-ink-2" aria-live="polite">
-            {trimmed.length < 3 || debounced !== trimmed || previewLoading ? "Looking up this Sigma ID…"
-              : previewError ? (previewError.status === 404 ? <span className="text-[#ff9292]">No Sigma product has exactly this ID.</span>
-                : previewError.status === 503 ? "Sigma is offline right now, so the ID cannot be verified." : previewError.message)
-                : previewOk ? <>Sigma <b className="text-ink">{preview.product.id}</b> = <b className="text-ink">{preview.product.shortName || preview.product.name}</b> · {preview.product.category || "no category"} · stock <b className="text-ink">{num(preview.product.stock)}</b></> : null}
-          </p>
-        )}
-        <Field label="Name on the website" error={errors.displayName}>
-          <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={160} placeholder="Customer-facing product name" />
-        </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="SKU" error={errors.sku}>
-            <Input value={sku} onChange={(e) => setSku(e.target.value)} maxLength={40} placeholder="e.g. BA-3243" />
-          </Field>
-          <Field label="Website category" error={errors.websiteCategory}>
-            <Select value={websiteCategory} onChange={(e) => setWebsiteCategory(e.target.value)}>
-              {WEBSITE_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-            </Select>
-          </Field>
-        </div>
-        <Field label="Price (₹, optional)" error={errors.price} hint="Unconfirmed by default — customers see “Ask for price on WhatsApp” until confirmed.">
-          <Input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} />
-        </Field>
+    <div className="rounded-2xl bg-white/[0.04] p-4 ring-1 ring-white/[0.07]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold text-ink">Reference prices from Sigma</p>
+        <Badge tone="warn">Unconfirmed until verified</Badge>
       </div>
-    </Modal>
+      <p className="mb-3 mt-1 text-xs text-ink-3">Click “Use” to copy into the editable website price below (leaves “Price confirmed” off until you verify against Sigma). Purchase cost (OtherInfo4) is never read.</p>
+      {loading ? <Skeleton className="h-14" /> : !choices.length ? <p className="text-sm text-ink-3">Sigma has no reference price for this product. Enter the website price below.</p> : (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {choices.map((c) => (
+            <div key={c.key} className={cx("flex items-center gap-3 rounded-xl bg-black/20 px-3 py-2 ring-1", current === c.price ? "ring-accent/50" : "ring-white/[0.06]")}>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] text-ink-3">{c.title}</p>
+                <p className="text-lg font-semibold text-ink">{inr(c.price)}</p>
+                {c.note && <p className="truncate text-[11px] text-ink-3">{c.note}</p>}
+              </div>
+              <Button size="sm" variant={current === c.price ? "ghost" : "primary"} disabled={disabled} onClick={() => onUse(c.price, c.mrp)}>{current === c.price ? "In use" : "Use"}</Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
-function WebsiteEditor({ productId, onClose, onSaved }) {
+function InlineShell({ title, subtitle, children, footer }) {
+  return (
+    <>
+      <GlassCard className="p-5 sm:p-6">
+        <CardHeader title={title} subtitle={subtitle} className="mb-5" />
+        {children}
+      </GlassCard>
+      {footer && <div className="glass-strong no-print fixed inset-x-4 bottom-4 z-30 flex flex-wrap items-center justify-end gap-2 rounded-2xl px-4 py-3 lg:left-auto lg:right-8 lg:w-auto">{footer}</div>}
+    </>
+  );
+}
+
+export function WebsiteEditor({ productId, sigmaProduct, inline = false, defaults = null, onClose, onSaved }) {
+  const Shell = inline ? InlineShell : Modal;
   const toast = useToast();
   const { can } = useAuth();
   const readOnly = !can("catalog:write");
-  const canDelete = can("catalog:delete");
-  const { data, error, reload } = useApi(`/website-products/${productId}`);
+  const [createdProductId, setCreatedProductId] = useState(null);
+  const activeProductId = productId || createdProductId;
+  const { data, error, reload } = useApi(activeProductId ? `/website-products/${activeProductId}` : null);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [uploadingModel, setUploadingModel] = useState(false);
   const [errors, setErrors] = useState({});
-  const modelInputRef = useRef(null);
+  const [selectedColourTab, setSelectedColourTab] = useState("");
 
   useEffect(() => {
-    if (data?.product) setForm(formOf(data.product));
-  }, [data?.product?._id]);
-
-  const product = data?.product;
-  const sigmaId = product?.sigmaId || "";
-  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
-  const setColour = (i, patch) => set({ colours: form.colours.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
-
-  const save = async () => {
-    if (!form.websiteCategory) {
-      setErrors({ websiteCategory: "Choose a website category." });
+    if (data?.product) {
+      setForm(formOf(data.product));
       return;
     }
+    if (!productId && sigmaProduct && !form) {
+      setForm({ ...sigmaFormOf(sigmaProduct), ...(defaults || {}) });
+    }
+  }, [data?.product?._id, productId, sigmaProduct?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const setColour = (i, patch) => set({ colours: form.colours.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const sigmaId = sigmaProduct?.id || data?.product?.sigmaId || "";
+  const photosPath = sigmaId ? `${filesPath(sigmaId)}/photos` : "";
+  const editing = Boolean(activeProductId);
+  const { data: sigmaLive } = useApi(sigmaId ? `/sigma/products/${encodeURIComponent(sigmaId)}` : null);
+  const sigmaPrices = sigmaLive?.prices || null;
+
+  // Never auto-confirm a tentative Sigma price when copying it into the form.
+  const usePrice = (price, mrp) => set({
+    price: price ?? "",
+    mrp: mrp && price && mrp > price ? mrp : "",
+    priceConfirmed: false,
+  });
+
+  // Exact colour + size stock from Sigma batches (never merges different colours!).
+  const sigmaBatches = sigmaLive?.batches || null;
+  const sigmaColourSizes = (() => {
+    if (!sigmaBatches?.sizes) return [];
+    return [...sigmaBatches.sizes].sort((a, b) => a.colour.localeCompare(b.colour) || compareSizes(a.size, b.size));
+  })();
+  const sigmaColours = (() => {
+    if (!sigmaBatches?.sizes) return [];
+    const m = new Map();
+    for (const g of sigmaBatches.sizes) {
+      if (isRealColour(g.colour)) m.set(g.colour, (m.get(g.colour) || 0) + g.stock);
+    }
+    return [...m.entries()].map(([name, stock]) => ({ name, stock }));
+  })();
+  const sigmaSizes = (() => {
+    if (!sigmaBatches?.sizes) return [];
+    const filterColour = selectedColourTab && selectedColourTab !== "__ALL__" ? selectedColourTab.toUpperCase() : null;
+    const m = new Map();
+    for (const g of sigmaBatches.sizes) {
+      if (!g.size) continue;
+      if (filterColour && String(g.colour || "").trim().toUpperCase() !== filterColour) continue;
+      m.set(g.size, (m.get(g.size) || 0) + g.stock);
+    }
+    return [...m.entries()].map(([size, stock]) => ({ size, stock })).sort((a, b) => compareSizes(a.size, b.size));
+  })();
+
+  // Pre-fill tentative price, MRP, sizes and colours ONCE for a new product — priceConfirmed stays FALSE!
+  const autoFilled = useRef(false);
+  useEffect(() => {
+    if (editing || !form || !sigmaLive || autoFilled.current) return;
+    autoFilled.current = true;
+    const patch = {};
+    const rate = sigmaLive.prices?.sellingRate;
+    const mrp = sigmaLive.prices?.mrp;
+    if (!(Number(form.price) > 0) && rate) {
+      patch.price = rate;
+      patch.mrp = mrp && mrp > rate ? mrp : "";
+      patch.priceConfirmed = false;
+    }
+    if (!form.websiteSizes.length && sigmaColourSizes.length) {
+      const uniqueSizes = [...new Map(sigmaColourSizes.filter((s) => s.size).map((s) => [s.size, s])).values()];
+      const inStock = sigmaColourSizes.filter((s) => s.size && s.stock > 0).map((s) => s.size);
+      const chosenSizes = inStock.length ? [...new Set(inStock)] : uniqueSizes.map((s) => s.size);
+      patch.websiteSizes = chosenSizes.sort(compareSizes).map((size) => ({ size }));
+    }
+    if (!form.colours.length && sigmaColours.length) {
+      const inStock = sigmaColours.filter((c) => c.stock > 0);
+      patch.colours = (inStock.length ? inStock : sigmaColours).map((c) => ({ ...blankColour(), name: c.name, hex: guessHex(c.name) }));
+    }
+    if (!form.colour && (patch.colours?.[0] || sigmaColours[0])) patch.colour = (patch.colours?.[0] || sigmaColours[0]).name;
+    if (Object.keys(patch).length) set(patch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sigmaLive, form, editing]);
+
+  const hasSize = (size) => form.websiteSizes.some((s) => s.size === size);
+  const toggleSize = (size) => set({ websiteSizes: hasSize(size) ? form.websiteSizes.filter((s) => s.size !== size) : [...form.websiteSizes, { size }] });
+  const hasColour = (name) => form.colours.some((c) => c.name.trim().toUpperCase() === name.toUpperCase());
+  const toggleColour = (name) => {
+    if (hasColour(name)) {
+      const c = form.colours.find((x) => x.name.trim().toUpperCase() === name.toUpperCase());
+      if (c.images.length && !window.confirm(`Remove colour “${name}” and its ${c.images.length} photo(s) from this product?`)) return;
+      set({ colours: form.colours.filter((x) => x !== c) });
+      if (selectedColourTab.toUpperCase() === name.toUpperCase()) setSelectedColourTab("");
+    } else {
+      set({ colours: [...form.colours, { ...blankColour(), name, hex: guessHex(name) }], ...(form.colour ? {} : { colour: name }) });
+    }
+  };
+
+  const togglePriceConfirmed = (on) => {
+    if (on && !(Number(form.price) > 0)) {
+      toast.error("Enter a selling price above 0 before confirming.");
+      return;
+    }
+    set({ priceConfirmed: on });
+  };
+
+  const save = async (websiteVisible = form.websiteVisible, { continueToDiscovery = false } = {}) => {
     setSaving(true);
     setErrors({});
     try {
-      await api.patch(`/website-products/${productId}`, bodyOf(form));
-      toast.success(form.websiteVisible ? "Saved. This product is visible on the website." : "Saved. Hidden from the website.");
+      const body = { ...bodyOf(form), websiteVisible };
+      if (editing) await api.patch(`/website-products/${activeProductId}`, body);
+      else {
+        const result = await api.post(`/website-products/from-sigma/${encodeURIComponent(sigmaId)}`, body);
+        if (continueToDiscovery) {
+          setCreatedProductId(String(result.product._id));
+          setForm(formOf(result.product));
+        }
+      }
+      toast.success(continueToDiscovery
+        ? "Draft saved. Upload a reference photo, then click Find images."
+        : websiteVisible ? "Saved and shown on the website." : "Saved (hidden from the website).");
       onSaved();
-      onClose();
+      if (!continueToDiscovery) onClose();
     } catch (err) {
       setErrors(err.fields || {});
       toast.error(err);
@@ -338,102 +625,91 @@ function WebsiteEditor({ productId, onClose, onSaved }) {
     }
   };
 
-  const removeProduct = async () => {
-    if (!product || !window.confirm(`Delete “${product.displayName || product.name}” from the website catalogue? Its files will be moved to _deleted-files (Sigma is never changed).`)) return;
-    setDeleting(true);
+  const remove = async () => {
+    const name = data?.product?.displayName || data?.product?.name || "this product";
+    if (!window.confirm(`Delete “${name}” (Sigma ${sigmaId}) from the website database?\n\nIts photo folder and 3D model are moved to _deleted-files (not destroyed). Sigma is not changed.`)) return;
+    setSaving(true);
     try {
-      await api.del(`/website-products/${productId}`);
-      toast.success("Website product deleted (files moved to _deleted-files).");
+      await api.del(`/website-products/${activeProductId}`);
+      toast.success(`${name} deleted.`);
       onSaved();
       onClose();
     } catch (err) {
       toast.error(err);
     } finally {
-      setDeleting(false);
+      setSaving(false);
     }
   };
 
-  const uploadModel = async (file) => {
-    if (!file || !sigmaId) return;
-    if (file.size > MAX_MODEL_BYTES) {
-      toast.error("The 3D model must be 100 MB or smaller.");
-      return;
-    }
-    setUploadingModel(true);
-    try {
-      const fd = new FormData();
-      fd.append("model", file);
-      const res = await api.put(`/website-products/files/${encodeURIComponent(sigmaId)}/model`, fd);
-      const url = res.file?.url || res.product?.model3d?.glbUrl || "";
-      set({ model3d: { glbUrl: url, kind: form.model3d?.kind || "tryon", validated: false } });
-      toast.success("3D model uploaded. Mark it as validated after checking it.");
-      onSaved();
-    } catch (err) {
-      toast.error(err);
-    } finally {
-      setUploadingModel(false);
-      if (modelInputRef.current) modelInputRef.current.value = "";
-    }
-  };
+  const activeColourCards = selectedColourTab && selectedColourTab !== "__ALL__"
+    ? form?.colours.filter((c) => c.name.trim().toUpperCase() === selectedColourTab.toUpperCase()) || []
+    : form?.colours || [];
 
-  const removeModel = async () => {
-    if (!sigmaId || !window.confirm("Remove the uploaded 3D model for this product? It will be moved to _deleted-files.")) return;
-    setUploadingModel(true);
-    try {
-      await api.del(`/website-products/files/${encodeURIComponent(sigmaId)}/model`);
-      set({ model3d: null });
-      toast.success("3D model removed.");
-      onSaved();
-    } catch (err) {
-      toast.error(err);
-    } finally {
-      setUploadingModel(false);
-    }
-  };
+  const title = editing ? (data ? `Edit website product: ${data.product.displayName || data.product.name}` : "Website product")
+    : `Add to website: ${sigmaProduct?.shortName || sigmaProduct?.name || ""}`;
+  const subtitle = editing ? (data ? `${data.product.sku} · Sigma ${data.product.sigmaId} · saved in SQL Server (AD_STYLE_WEBSITE)` : "")
+    : sigmaProduct ? `Original Sigma ID ${sigmaProduct.id} · live stock ${num(sigmaProduct.stock)} · ${sigmaProduct.status ? "Active" : "Inactive in Sigma"}` : "";
 
   return (
-    <Modal
-      open
-      onClose={onClose}
-      size="xl"
-      title={product ? `Website: ${product.displayName || product.name}` : "Website product"}
-      subtitle={product ? `${product.sku} · Sigma ${product.sigmaId || "—"} · stored in AD_STYLE_WEBSITE (never writes Sigma stock)` : ""}
-      footer={form && (
-        <div className="flex w-full items-center justify-between gap-2">
-          <div>
-            {canDelete && (
-              <Button variant="ghost" icon={Trash2} loading={deleting} onClick={removeProduct} className="text-[#ff9292] hover:text-[#ffb4b4]">
-                Delete
-              </Button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            {!readOnly && <Button variant="primary" loading={saving} onClick={save}>Save</Button>}
-          </div>
-        </div>
-      )}
-    >
+    <Shell open onClose={onClose} size="xl" title={title} subtitle={subtitle}
+      footer={!readOnly && form && <>
+        {editing && can("catalog:delete") && <Button variant="ghost" icon={Trash2} disabled={saving} onClick={remove} className="mr-auto">Delete</Button>}
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        {!editing && <Button loading={saving} disabled={saving} onClick={() => save(false, { continueToDiscovery: true })}>Save Draft & Find Images</Button>}
+        <Button loading={saving} disabled={saving} onClick={() => save(false)}>{editing && form.websiteVisible ? "Save & hide" : "Save as Draft"}</Button>
+        <Button variant="primary" loading={saving} disabled={saving || (sigmaProduct && !sigmaProduct.status)} onClick={() => save(true)}>{editing && form.websiteVisible ? "Save" : "Publish to Website"}</Button>
+      </>}>
       {error ? <ErrorState error={error} onRetry={reload} /> : !form ? <Skeleton className="h-96" /> : (
-        <fieldset disabled={readOnly} className="space-y-6">
+        <fieldset disabled={readOnly || saving} className="space-y-6">
+          {sigmaProduct && (
+            <div className="grid gap-3 rounded-2xl bg-white/[0.04] p-4 text-sm ring-1 ring-white/[0.07] sm:grid-cols-4">
+              <div><p className="text-[11px] text-ink-3">Original Sigma ID</p><p className="font-mono font-semibold text-ink">{sigmaProduct.id}</p></div>
+              <div><p className="text-[11px] text-ink-3">Product name</p><p className="text-ink">{sigmaProduct.shortName || sigmaProduct.name}</p></div>
+              <div><p className="text-[11px] text-ink-3">Category / variety</p><p className="text-ink">{sigmaProduct.category || "—"} · {sigmaProduct.variety || "—"}</p></div>
+              <div><p className="text-[11px] text-ink-3">Live stock / Sigma status</p><p className="text-ink">{num(sigmaProduct.stock)} · {sigmaProduct.status ? "Active" : "Inactive"}</p></div>
+            </div>
+          )}
+          {editing && <SigmaInfo sigmaId={sigmaId} />}
+
+          {editing && (
+            <ImageDiscoveryPanel
+              productId={activeProductId}
+              sigmaId={sigmaId}
+              form={form}
+              set={set}
+              photosPath={photosPath}
+              readOnly={readOnly || saving}
+            />
+          )}
+
           <div className="grid gap-3 sm:grid-cols-2">
-            <Toggle checked={form.websiteVisible} onChange={(websiteVisible) => set({ websiteVisible })} label="Show on the website" description="Hidden until you switch this on. Needs a website category." />
-            <Toggle checked={form.priceConfirmed} onChange={(priceConfirmed) => set({ priceConfirmed })} label="Price confirmed" description="Off: the website shows “Ask for price on WhatsApp”. Changing the price switches this off again." />
+            <Toggle checked={form.priceConfirmed} onChange={togglePriceConfirmed} label="Price confirmed" description="On: customers see the selling price. Off: “Ask for price on WhatsApp”. Always verify Sigma reference prices first." />
+            <div className="rounded-2xl bg-white/[0.03] px-4 py-3 text-xs text-ink-3 ring-1 ring-white/[0.07]">
+              Photos are stored as <b className="font-mono text-ink-2">/assets/products/{sigmaId || "<SigmaID>"}/</b>; 3D models as <b className="font-mono text-ink-2">/assets/3d-models/{sigmaId || "<SigmaID>"}.glb</b>.
+            </div>
           </div>
 
-          <SigmaStockInfo sigmaId={sigmaId} />
+          <SigmaPriceBox prices={sigmaPrices} loading={Boolean(sigmaId) && !sigmaLive} current={Number(form.price) || 0} onUse={usePrice} disabled={readOnly || saving} />
 
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Website category" error={errors.websiteCategory}>
               <Select value={form.websiteCategory} onChange={(e) => set({ websiteCategory: e.target.value })}>
+                <option value="">Choose…</option>
                 {WEBSITE_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </Select>
             </Field>
-            <Field label="Price (₹)" error={errors.price}><Input type="number" min="0" value={form.price} onChange={(e) => set({ price: e.target.value })} /></Field>
+            <Field label="SKU" error={errors.sku}><Input value={form.sku} maxLength={40} onChange={(e) => set({ sku: e.target.value })} /></Field>
+            <Field label="Price (₹)" error={errors.price} hint={sigmaPrices?.sellingRate && Number(form.price) === sigmaPrices.sellingRate ? "Matches tentative Sigma selling rate" : undefined}><Input type="number" min="0" value={form.price} onChange={(e) => set({ price: e.target.value })} /></Field>
             <Field label="MRP (₹, optional)" error={errors.mrp}><Input type="number" min="0" value={form.mrp} onChange={(e) => set({ mrp: e.target.value })} /></Field>
             <Field label="Name on the website" className="sm:col-span-2" error={errors.displayName}><Input value={form.displayName} maxLength={160} onChange={(e) => set({ displayName: e.target.value })} /></Field>
-            <Field label="SKU" error={errors.sku}><Input value={form.sku} maxLength={40} onChange={(e) => set({ sku: e.target.value })} /></Field>
-            <Field label="Main colour"><Input value={form.colour} maxLength={60} onChange={(e) => set({ colour: e.target.value })} /></Field>
+            <Field label="Main colour" hint={sigmaColours.length ? "From Sigma" : undefined}>
+              {sigmaColours.length ? (
+                <Select value={form.colour} onChange={(e) => set({ colour: e.target.value })}>
+                  <option value="">Choose…</option>
+                  {[...new Set([...sigmaColours.map((c) => c.name), ...form.colours.map((c) => c.name).filter(Boolean), form.colour].filter(Boolean))].map((name) => <option key={name} value={name}>{name}</option>)}
+                </Select>
+              ) : <Input value={form.colour} maxLength={60} onChange={(e) => set({ colour: e.target.value })} />}
+            </Field>
             <Field label="Brand"><Input value={form.brand} maxLength={80} onChange={(e) => set({ brand: e.target.value })} /></Field>
             <Field label="Fabric"><Input value={form.fabric} maxLength={120} onChange={(e) => set({ fabric: e.target.value })} /></Field>
             <Field label="Fit"><Input value={form.fit} maxLength={60} onChange={(e) => set({ fit: e.target.value })} /></Field>
@@ -456,107 +732,150 @@ function WebsiteEditor({ productId, onClose, onSaved }) {
           </div>
 
           <div>
-            <CardHeader title="Sizes" subtitle="Sizes offered on the website. Stock is read live from Sigma only." className="mb-2"
-              actions={<Button size="sm" variant="ghost" icon={Plus} onClick={() => set({ websiteSizes: [...form.websiteSizes, { size: "" }] })}>Add size</Button>} />
-            <div className="flex flex-wrap gap-2">
-              {form.websiteSizes.map((s, i) => (
-                <div key={i} className="flex items-center gap-1 rounded-xl bg-white/[0.04] p-1.5 ring-1 ring-white/[0.07]">
-                  <Input className="w-20" value={s.size} maxLength={12} placeholder="Size" onChange={(e) => set({ websiteSizes: form.websiteSizes.map((x, j) => (j === i ? { size: e.target.value } : x)) })} />
-                  <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove size ${s.size}`} onClick={() => set({ websiteSizes: form.websiteSizes.filter((_, j) => j !== i) })} />
-                </div>
-              ))}
-            </div>
+            <CardHeader
+              title="Sizes & colour-wise live stock"
+              subtitle={sigmaColourSizes.length
+                ? `Grouped by exact colour + size (${sigmaBatches?.source === "Master_Batch" ? "Master_Batch" : "bill-line fallback"}). Tap a size to offer it on the website.`
+                : sigmaLive ? "Sigma has no sizes recorded for this product. Add sizes manually." : "Loading sizes from Sigma…"}
+              className="mb-2"
+              actions={!sigmaColourSizes.length && <Button size="sm" variant="ghost" icon={Plus} onClick={() => set({ websiteSizes: [...form.websiteSizes, { size: "" }] })}>Add size</Button>}
+            />
+            {sigmaBatches && (sigmaBatches.withoutSize > 0 || sigmaBatches.withoutColour > 0) && (
+              <p className="mb-2 rounded-xl bg-warn/10 px-3 py-2 text-xs text-[#ffd27a] ring-1 ring-warn/25">
+                {sigmaBatches.withoutSize > 0 ? `${num(sigmaBatches.withoutSize)} batch(es) have no size recorded. ` : ""}
+                {sigmaBatches.withoutColour > 0 ? `${num(sigmaBatches.withoutColour)} batch(es) have no colour recorded. ` : ""}
+                Missing mappings are shown as-is and never guessed.
+              </p>
+            )}
+            {sigmaColours.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                <Button size="sm" variant={!selectedColourTab || selectedColourTab === "__ALL__" ? "primary" : "ghost"} onClick={() => setSelectedColourTab("__ALL__")}>
+                  All colours ({num(sigmaBatches?.total ?? 0)})
+                </Button>
+                {sigmaColours.map((c) => (
+                  <Button key={c.name} size="sm" variant={selectedColourTab === c.name ? "primary" : "ghost"} onClick={() => setSelectedColourTab(c.name)}>
+                    <span className="size-2.5 rounded-full ring-1 ring-white/40" style={{ background: guessHex(c.name) }} />
+                    {c.name} ({num(c.stock)})
+                  </Button>
+                ))}
+              </div>
+            )}
+            {errors.websiteSizes && <p className="mb-2 text-xs text-[#ff9292]">{errors.websiteSizes}</p>}
+            {sigmaSizes.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {sigmaSizes.map((s) => {
+                  const on = hasSize(s.size);
+                  return (
+                    <button key={s.size} type="button" onClick={() => toggleSize(s.size)} aria-pressed={on}
+                      className={cx("min-w-[68px] rounded-xl px-3 py-2 text-center ring-1 transition",
+                        on ? "bg-accent/20 ring-accent/60" : "bg-white/[0.03] ring-white/[0.08] hover:bg-white/[0.07]")}>
+                      <p className={cx("text-base font-semibold", on ? "text-ink" : "text-ink-2")}>{s.size}</p>
+                      <p className={cx("text-[11px]", s.stock > 0 ? "text-[#6fe0ad]" : "text-ink-3")}>{s.stock > 0 ? `${num(s.stock)} in stock` : "out of stock"}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {form.websiteSizes.map((s, i) => (
+                  <div key={i} className="flex items-center gap-1 rounded-xl bg-white/[0.04] p-1.5 ring-1 ring-white/[0.07]">
+                    <Input className="w-16" value={s.size} maxLength={12} placeholder="Size" onChange={(e) => set({ websiteSizes: form.websiteSizes.map((x, j) => (j === i ? { ...x, size: e.target.value } : x)) })} />
+                    <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove size ${s.size}`} onClick={() => set({ websiteSizes: form.websiteSizes.filter((_, j) => j !== i) })} />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>
-            <CardHeader title="Colours and photos" subtitle="Each colour has its own photos; the first photo is the card image. “Cut-out” photos are shown whole on the studio background." className="mb-2"
+            {sigmaColours.length > 0 && (
+              <div className="mb-3">
+                <p className="mb-1.5 text-sm font-semibold text-ink">Colours in Sigma <span className="font-normal text-ink-3">· tap to add or remove</span></p>
+                <div className="flex flex-wrap gap-2">
+                  {sigmaColours.map((c) => {
+                    const on = hasColour(c.name);
+                    return (
+                      <button key={c.name} type="button" onClick={() => toggleColour(c.name)} aria-pressed={on}
+                        className={cx("flex items-center gap-2 rounded-xl px-3 py-2 ring-1 transition", on ? "bg-accent/20 ring-accent/60" : "bg-white/[0.03] ring-white/[0.08] hover:bg-white/[0.07]")}>
+                        <span className="size-4 rounded-full ring-1 ring-white/30" style={{ background: guessHex(c.name) }} />
+                        <span className="text-left"><span className="block text-sm font-semibold text-ink">{c.name}</span>
+                          <span className={cx("block text-[11px]", c.stock > 0 ? "text-[#6fe0ad]" : "text-ink-3")}>{c.stock > 0 ? `${num(c.stock)} in stock` : "out of stock"}</span></span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <CardHeader title="Colours and photos" subtitle="Select a colour tab above to focus on its photos. Each colour stores its own photos independently." className="mb-2"
               actions={<Button size="sm" variant="ghost" icon={Plus} onClick={() => set({ colours: [...form.colours, blankColour()] })}>Add colour</Button>} />
             {errors.colours && <p className="mb-2 text-xs text-[#ff9292]">{errors.colours}</p>}
             <div className="space-y-4">
-              {form.colours.map((c, i) => (
-                <div key={i} className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/[0.07]">
-                  <div className="flex flex-wrap items-end gap-2">
-                    <Field label="Colour name" className="w-44"><Input value={c.name} maxLength={60} onChange={(e) => setColour(i, { name: e.target.value })} /></Field>
-                    <Field label="Swatch"><input type="color" value={c.hex} onChange={(e) => setColour(i, { hex: e.target.value })} className="h-10 w-14 cursor-pointer rounded-lg bg-transparent" aria-label="Swatch colour" /></Field>
-                    <Field label="Rail photo key (optional)" hint="Name used by the hanger rail, e.g. shirt-black" className="w-56"><Input value={c.rack} maxLength={80} onChange={(e) => setColour(i, { rack: e.target.value })} /></Field>
-                    <Button size="sm" variant="ghost" icon={Trash2} onClick={() => set({ colours: form.colours.filter((_, j) => j !== i) })}>Remove colour</Button>
-                  </div>
-                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                    {c.images.map((img, k) => (
-                      <div key={k} className="flex items-center gap-2 rounded-xl bg-black/20 p-2">
-                        <Thumb src={previewSrc(img.src)} className="size-12 shrink-0 rounded-lg" />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <Input value={img.label} placeholder="Label (e.g. Front, on hanger)" maxLength={80} onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, label: e.target.value } : x)) })} />
-                          <Input value={img.src} placeholder="img/… or /assets/products/…" onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, src: e.target.value } : x)) })} />
+              {form.colours.map((c, i) => {
+                if (!activeColourCards.includes(c)) return null;
+                return (
+                  <div key={i} className="rounded-2xl bg-white/[0.03] p-4 ring-1 ring-white/[0.07]">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <Field label="Colour name" className="w-44"><Input value={c.name} maxLength={60} onChange={(e) => setColour(i, { name: e.target.value })} /></Field>
+                      <Field label="Swatch"><input type="color" value={c.hex} onChange={(e) => setColour(i, { hex: e.target.value })} className="h-10 w-14 cursor-pointer rounded-lg bg-transparent" aria-label="Swatch colour" /></Field>
+                      <Field label="Rail photo key (optional)" hint="e.g. shirt-black" className="w-56"><Input value={c.rack} maxLength={80} onChange={(e) => setColour(i, { rack: e.target.value })} /></Field>
+                      <Button size="sm" variant="ghost" icon={Trash2} onClick={() => set({ colours: form.colours.filter((_, j) => j !== i) })}>Remove colour</Button>
+                    </div>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {c.images.map((img, k) => (
+                        <div key={k} className="flex items-center gap-2 rounded-xl bg-black/20 p-2">
+                          <Thumb src={previewSrc(img.src)} className="size-12 shrink-0 rounded-lg" />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <Input value={img.label} placeholder="Label (e.g. Front)" maxLength={80} onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, label: e.target.value } : x)) })} />
+                            <Input value={img.src} placeholder="/assets/products/… or https://…" onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, src: e.target.value } : x)) })} />
+                          </div>
+                          <label className="flex items-center gap-1 text-[11px] text-ink-3"><input type="checkbox" checked={img.fit} onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, fit: e.target.checked } : x)) })} />Cut-out</label>
+                          <Button size="sm" variant="ghost" icon={Trash2} aria-label="Remove photo" onClick={() => setColour(i, { images: c.images.filter((_, j) => j !== k) })} />
                         </div>
-                        <label className="flex items-center gap-1 text-[11px] text-ink-3"><input type="checkbox" checked={img.fit} onChange={(e) => setColour(i, { images: c.images.map((x, j) => (j === k ? { ...x, fit: e.target.checked } : x)) })} />Cut-out</label>
-                        <Button size="sm" variant="ghost" icon={Trash2} aria-label="Remove photo" onClick={() => setColour(i, { images: c.images.filter((_, j) => j !== k) })} />
-                      </div>
-                    ))}
+                      ))}
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" variant="ghost" icon={Plus} onClick={() => setColour(i, { images: [...c.images, { src: "", label: "", fit: false }] })}>Add photo path</Button>
+                      {!readOnly && photosPath && (
+                        <div className="w-60"><ImageUploader value={[]} multiple max={12} label="Upload photos" uploadPath={photosPath} onChange={(urls) => setColour(i, { images: [...c.images, ...urls.map((src) => ({ src, label: "", fit: false }))] })} /></div>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" variant="ghost" icon={Plus} onClick={() => setColour(i, { images: [...c.images, { src: "", label: "", fit: false }] })}>Add photo path</Button>
-                    <ProductPhotoUpload
-                      sigmaId={sigmaId}
-                      multiple
-                      max={12}
-                      label="Upload photos"
-                      disabled={readOnly}
-                      onUploaded={(urls) => setColour(i, { images: [...c.images, ...urls.map((src) => ({ src, label: "", fit: false }))] })}
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
-            <PathOrUpload sigmaId={sigmaId} label="Card photo" value={form.images.card} disabled={readOnly} onChange={(card) => set({ images: { ...form.images, card } })} />
-            <PathOrUpload sigmaId={sigmaId} label="Detail photo" value={form.images.detail} disabled={readOnly} onChange={(detail) => set({ images: { ...form.images, detail } })} />
-            <PathOrUpload sigmaId={sigmaId} label="Rail cut-out (transparent)" value={form.images.railCutout} disabled={readOnly} onChange={(railCutout) => set({ images: { ...form.images, railCutout } })} />
+            <PathOrUpload label="Card photo" error={errors["images.card"]} uploadPath={photosPath} disabled={readOnly} value={form.images.card} onChange={(card) => set({ images: { ...form.images, card } })} />
+            <PathOrUpload label="Detail photo" error={errors["images.detail"]} uploadPath={photosPath} disabled={readOnly} value={form.images.detail} onChange={(detail) => set({ images: { ...form.images, detail } })} />
+            <PathOrUpload label="Rail cut-out (transparent)" error={errors["images.railCutout"]} uploadPath={photosPath} disabled={readOnly} value={form.images.railCutout} onChange={(railCutout) => set({ images: { ...form.images, railCutout } })} />
           </div>
+
+          <Field label="Additional gallery images" error={errors["images.gallery"]} hint={`Saved under /assets/products/${sigmaId || "<SigmaID>"}/.`}>
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+              {form.images.gallery.map((src, index) => (
+                <div key={`${src}-${index}`} className="relative">
+                  <Thumb src={previewSrc(src)} className="aspect-square w-full rounded-xl" />
+                  <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove gallery image ${index + 1}`}
+                    className="absolute right-1 top-1 bg-black/70" onClick={() => set({ images: { ...form.images, gallery: form.images.gallery.filter((_, i) => i !== index) } })} />
+                </div>
+              ))}
+              {!readOnly && photosPath && form.images.gallery.length < 12 && (
+                <ImageUploader value={[]} multiple max={12 - form.images.gallery.length} uploadPath={photosPath} onChange={(urls) => set({ images: { ...form.images, gallery: [...form.images.gallery, ...urls] } })} label="Upload gallery images" />
+              )}
+            </div>
+          </Field>
 
           <div className="grid gap-4 sm:grid-cols-3">
             <Toggle checked={form.featuredOnRail} onChange={(featuredOnRail) => set({ featuredOnRail })} label="Featured on the rail" description="Hang this on the 3D/hanger rail (needs a rail photo)." />
             <Field label="Rail order" hint="Lower numbers hang first."><Input type="number" min="0" value={form.railOrder} onChange={(e) => set({ railOrder: e.target.value })} /></Field>
-            <div />
-            <Field label="3D model (.glb, optional)" className="sm:col-span-2" hint="e.g. /assets/3d-models/BA-3243.glb. Shown on the website only when marked as validated.">
-              <div className="space-y-2">
-                <Input value={form.model3d?.glbUrl || ""} onChange={(e) => set({ model3d: e.target.value ? { kind: "tryon", validated: false, ...form.model3d, glbUrl: e.target.value } : null })} />
-                {!readOnly && sigmaId && (
-                  <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" variant="ghost" icon={uploadingModel ? Loader2 : Upload} loading={uploadingModel} onClick={() => modelInputRef.current?.click()}>
-                      Upload .glb
-                    </Button>
-                    {form.model3d?.glbUrl && (
-                      <Button type="button" size="sm" variant="ghost" icon={Trash2} disabled={uploadingModel} onClick={removeModel}>
-                        Remove .glb
-                      </Button>
-                    )}
-                    <input
-                      ref={modelInputRef}
-                      type="file"
-                      accept=".glb,model/gltf-binary"
-                      className="hidden"
-                      onChange={(event) => uploadModel(event.target.files?.[0])}
-                    />
-                  </div>
-                )}
-              </div>
-            </Field>
-            <div className="space-y-2">
-              <Field label="3D type">
-                <Select value={form.model3d?.kind || "tryon"} disabled={!form.model3d} onChange={(e) => set({ model3d: { ...form.model3d, kind: e.target.value } })}>
-                  <option value="tryon">Try-on (on the avatar)</option>
-                  <option value="display">Display only</option>
-                </Select>
-              </Field>
-              <Toggle checked={Boolean(form.model3d?.validated)} disabled={!form.model3d} onChange={(validated) => set({ model3d: { ...form.model3d, validated } })} label="Validated" />
-            </div>
           </div>
+
+          <Model3DField sigmaId={sigmaId} value={form.model3d} onChange={(model3d) => set({ model3d })} productId={activeProductId} onSaved={onSaved} disabled={readOnly || saving} />
+          <p className="text-xs text-ink-3">Removed photos are moved to <b className="font-mono text-ink-2">_deleted-files</b> when you save (nothing is destroyed).</p>
         </fieldset>
       )}
-    </Modal>
+    </Shell>
   );
 }
 
@@ -567,13 +886,9 @@ export default function WebsiteProducts() {
   const [filter, setFilter] = useState("any");
   const [category, setCategory] = useState("");
   const [editing, setEditing] = useState(null);
-  const [creatingSigmaId, setCreatingSigmaId] = useState(null);
-
-  const { data, error, reload } = useApi("/website-products", {
-    website: filter,
-    websiteCategory: category || undefined,
-    limit: 200,
-  });
+  const [addingSigmaId, setAddingSigmaId] = useState(null);
+  const { data, error, reload } = useApi("/website-products", { website: filter, websiteCategory: category || undefined, limit: 300 });
+  const { data: addSigmaPreview } = useApi(addingSigmaId ? `/sigma/products/${encodeURIComponent(addingSigmaId)}` : null);
 
   useEffect(() => {
     const editParam = searchParams.get("edit");
@@ -582,7 +897,7 @@ export default function WebsiteProducts() {
       setEditing(editParam);
       setSearchParams({}, { replace: true });
     } else if (addParam && can("catalog:write")) {
-      setCreatingSigmaId(addParam);
+      setAddingSigmaId(addParam);
       setSearchParams({}, { replace: true });
     }
   }, [searchParams, setSearchParams, can]);
@@ -599,15 +914,15 @@ export default function WebsiteProducts() {
 
   return (
     <div>
-      <PageHeader
-        title="Website"
-        subtitle="Products for the AD STYLES website (stored in AD_STYLE_WEBSITE). Hidden until you switch them on; stock comes live from Sigma; prices show only when confirmed."
-        actions={can("catalog:write") && (
-          <Button variant="primary" icon={Plus} onClick={() => setCreatingSigmaId("")}>
-            Add from Sigma
-          </Button>
-        )}
-      />
+      <PageHeader title="Website" subtitle="Products for the AD STYLES website, stored in SQL Server (AD_STYLE_WEBSITE). Stock comes live from Sigma; prices show only when confirmed." />
+      <GlassCard className="mb-5 flex gap-3 px-5 py-4">
+        <Info className="mt-0.5 size-4 shrink-0 text-ink-3" aria-hidden="true" />
+        <ul className="space-y-1 text-sm text-ink-2">
+          <li>Add products with <b className="text-ink">Products → Add product</b>: choose the Sigma product first, then add photos and details.</li>
+          <li>Photos are saved under <b className="font-mono text-ink">/assets/products/&lt;SigmaID&gt;/</b>; 3D models under <b className="font-mono text-ink">/assets/3d-models/&lt;SigmaID&gt;.glb</b>.</li>
+          <li>Deleted photos, models and products are moved to <b className="font-mono text-ink">_deleted-files</b>, never destroyed.</li>
+        </ul>
+      </GlassCard>
       <GlassCard className="mb-5 flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <Segmented size="sm" layoutId="website-filter" value={filter} onChange={setFilter}
           options={[{ value: "any", label: "All website products" }, { value: "visible", label: "Visible" }, { value: "hidden", label: "Hidden" }]} />
@@ -616,73 +931,57 @@ export default function WebsiteProducts() {
           {WEBSITE_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
         </Select>
       </GlassCard>
-      {data && data.stockLive === false && (
-        <p className="mb-4 rounded-xl bg-warn/10 px-4 py-2.5 text-xs text-[#ffd27a] ring-1 ring-warn/25">
-          Sigma is offline right now; live stock could not be fetched.
-        </p>
-      )}
       <GlassCard className="p-5 sm:p-6">
         {error ? <ErrorState error={error} onRetry={reload} /> : !data ? <Skeleton className="h-96" /> : data.items.length === 0 ? (
-          <EmptyState icon={Globe} title="No products here" description="Add a product from Sigma to start publishing it on the website." />
+          <EmptyState icon={Globe} title="No website products yet" description="Use Products → Add product to add one from Sigma." />
         ) : (
           <Table minWidth={900}>
-            <thead><tr><Th>Product</Th><Th>Category</Th><Th>Sigma stock link</Th><Th align="right">Price</Th><Th>Rail</Th><Th>On website</Th><Th align="right"><span className="sr-only">Edit</span></Th></tr></thead>
+            <thead><tr><Th>Product</Th><Th>Category</Th><Th>Sigma (live stock)</Th><Th align="right">Price</Th><Th>3D</Th><Th>On website</Th><Th align="right"><span className="sr-only">Edit</span></Th></tr></thead>
             <tbody>
-              {data.items.map((p) => {
-                const name = p.displayName || p.name;
-                const cat = p.websiteCategory;
-                const visible = Boolean(p.websiteVisible);
-                return (
-                  <Tr key={p._id}>
-                    <Td>
-                      <div className="flex items-center gap-3">
-                        <Thumb src={previewSrc(p.cardImage)} className="size-11 rounded-xl" />
-                        <div className="min-w-0"><p className="truncate font-medium text-ink">{name}</p><p className="text-xs text-ink-3">{p.sku}</p></div>
-                      </div>
-                    </Td>
-                    <Td>{CATEGORY_LABEL[cat] || "—"}</Td>
-                    <Td className="max-w-56">
-                      {p.sigmaId ? (
-                        <div className="min-w-0">
-                          <Badge tone={p.sigmaFound === false ? "bad" : "ok"} dot>{p.sigmaId}</Badge>
-                          <p className="mt-0.5 truncate text-xs text-ink-3">
-                            {p.sigmaFound === false
-                              ? "Not found in Sigma"
-                              : typeof p.liveStock === "number"
-                                ? `Live stock ${num(p.liveStock)}`
-                                : "Sigma offline"}
-                          </p>
-                        </div>
-                      ) : <Badge tone="warn">Not linked</Badge>}
-                    </Td>
-                    <Td align="right">{p.priceConfirmed ? <span className="font-semibold text-ink">{money(p.price)}</span> : <span className="text-xs text-ink-3">Not confirmed</span>}</Td>
-                    <Td>{p.featuredOnRail ? <Badge tone="info">On rail</Badge> : <span className="text-ink-3">—</span>}</Td>
-                    <Td>
-                      {can("catalog:write") ? (
-                        <button type="button" onClick={() => quick(p, { websiteVisible: !visible }, visible ? `${name} hidden from the website.` : `${name} is now on the website.`)}
-                          className={cx("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 transition", visible ? "bg-ok/15 text-[#6fe0ad] ring-ok/30" : "bg-white/[0.04] text-ink-3 ring-white/10 hover:text-ink")}>
-                          {visible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}{visible ? "Visible" : "Hidden"}
-                        </button>
-                      ) : <Badge tone={visible ? "ok" : "neutral"}>{visible ? "Visible" : "Hidden"}</Badge>}
-                    </Td>
-                    <Td align="right"><Button size="sm" variant="ghost" onClick={() => setEditing(p._id)}>Edit</Button></Td>
-                  </Tr>
-                );
-              })}
+              {data.items.map((p) => (
+                <Tr key={p._id}>
+                  <Td>
+                    <div className="flex items-center gap-3">
+                      <Thumb src={previewSrc(p.cardImage)} className="size-11 rounded-xl" />
+                      <div className="min-w-0"><p className="truncate font-medium text-ink">{p.displayName || p.name}</p><p className="text-xs text-ink-3">{p.sku}</p></div>
+                    </div>
+                  </Td>
+                  <Td>{CATEGORY_LABEL[p.websiteCategory] || "—"}</Td>
+                  <Td>
+                    <Badge tone={p.sigmaFound === false ? "bad" : "ok"} dot>{p.sigmaId}</Badge>
+                    <p className="mt-0.5 text-xs text-ink-3">{p.liveStock === undefined ? "Sigma offline" : p.sigmaFound === false ? "Not found in Sigma" : `stock ${num(p.liveStock)}`}</p>
+                  </Td>
+                  <Td align="right">{p.priceConfirmed ? <span className="font-semibold text-ink">{money(p.price)}</span> : <span className="text-xs text-ink-3">Not confirmed</span>}</Td>
+                  <Td>{p.model3d ? <Badge tone={p.model3d.validated ? "info" : "warn"}>{p.model3d.validated ? "3D ready" : "3D not checked"}</Badge> : <span className="text-ink-3">—</span>}</Td>
+                  <Td>
+                    {can("catalog:write") ? (
+                      <button type="button" onClick={() => quick(p, { websiteVisible: !p.websiteVisible }, p.websiteVisible ? `${p.displayName || p.name} hidden from the website.` : `${p.displayName || p.name} is now on the website.`)}
+                        className={cx("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 transition", p.websiteVisible ? "bg-ok/15 text-[#6fe0ad] ring-ok/30" : "bg-white/[0.04] text-ink-3 ring-white/10 hover:text-ink")}>
+                        {p.websiteVisible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}{p.websiteVisible ? "Visible" : "Hidden"}
+                      </button>
+                    ) : <Badge tone={p.websiteVisible ? "ok" : "neutral"}>{p.websiteVisible ? "Visible" : "Hidden"}</Badge>}
+                  </Td>
+                  <Td align="right"><Button size="sm" variant="ghost" onClick={() => setEditing(p._id)}>Edit</Button></Td>
+                </Tr>
+              ))}
             </tbody>
           </Table>
         )}
       </GlassCard>
-      {creatingSigmaId !== null && (
-        <CreateFromSigmaModal
-          initialSigmaId={creatingSigmaId}
-          onClose={() => setCreatingSigmaId(null)}
-          onCreated={(created) => {
-            setCreatingSigmaId(null);
-            reload();
-            if (created?._id) setEditing(created._id);
-          }}
+      {addingSigmaId && addSigmaPreview?.product && !addSigmaPreview.websiteLink && (
+        <WebsiteEditor
+          key={`add-${addingSigmaId}`}
+          sigmaProduct={addSigmaPreview.product}
+          defaults={{ sku: addSigmaPreview.product.id }}
+          onClose={() => setAddingSigmaId(null)}
+          onSaved={reload}
         />
+      )}
+      {addingSigmaId && addSigmaPreview?.websiteLink && (
+        <Modal open onClose={() => setAddingSigmaId(null)} size="sm" title="Already linked" subtitle={`Sigma ${addingSigmaId} already has a website product.`}
+          footer={<><Button variant="ghost" onClick={() => setAddingSigmaId(null)}>Close</Button><Button variant="primary" onClick={() => { setEditing(String(addSigmaPreview.websiteLink.websiteProductId)); setAddingSigmaId(null); }}>Edit existing product</Button></>}>
+          <p className="text-sm text-ink-2">Duplicate products are blocked. Open <b className="text-ink">{addSigmaPreview.websiteLink.name}</b> ({addSigmaPreview.websiteLink.sku}) to edit it instead.</p>
+        </Modal>
       )}
       {editing && <WebsiteEditor productId={editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </div>

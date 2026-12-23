@@ -51,11 +51,17 @@ export const api = {
   put: (path, body) => request("PUT", path, { body }),
   patch: (path, body) => request("PATCH", path, { body }),
   del: (path) => request("DELETE", path),
-  upload: async (files) => {
+  upload: async (files, path = "/uploads") => {
     const form = new FormData();
     for (const file of files) form.append("images", file);
-    const data = await request("POST", "/uploads", { body: form });
+    const data = await request("POST", path, { body: form });
     return data.files;
+  },
+  /** Sends one file as multipart field `field` (e.g. a .glb 3D model). */
+  uploadFile: async (path, file, field = "file", method = "PUT") => {
+    const form = new FormData();
+    form.append(field, file);
+    return request(method, path, { body: form });
   },
   download: async (path, params, fallbackName) => {
     const response = await request("GET", path, { params, raw: true });

@@ -149,7 +149,26 @@ router.get("/products/:id", sigmaRoute(async (req, res) => {
     otherCodesError = codesProblem(error);
   }
   const batches = await sigma.getBatches(id);
-  res.json({ ...detail, batches, otherCodes, otherCodesError, threshold: await threshold() });
+  let websiteLink = null;
+  let websiteLinkStatus = "not_added";
+  try {
+    const wp = (await productsBySigmaIds([id])).get(id);
+    if (wp) {
+      websiteLink = {
+        websiteProductId: wp.productId,
+        name: wp.name,
+        sku: wp.sku,
+        websiteVisible: Boolean(wp.visible),
+        status: wp.visible ? "published" : "draft",
+        websiteCategory: wp.category || "",
+      };
+      websiteLinkStatus = websiteLink.status;
+    }
+  } catch (error) {
+    if (!isWebDbUnavailable(error)) throw error;
+    websiteLinkStatus = "unknown";
+  }
+  res.json({ ...detail, batches, otherCodes, otherCodesError, websiteLink, websiteLinkStatus, threshold: await threshold() });
 }));
 
 /* ---------- other codes (saved in AD_STYLE_WEBSITE; Sigma is never changed) ---------- */
