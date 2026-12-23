@@ -78,7 +78,12 @@ export function useApi(path, params, { refreshMs = 0 } = {}) {
     const tick = () => { if (document.visibilityState === "visible") load({ silent: true, force: true }); };
     const timer = setInterval(tick, refreshMs);
     document.addEventListener("visibilitychange", tick);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", tick);
+    };
   }, [refreshMs, key, load]);
 
   const setData = useCallback((updater) => setState((current) => {
@@ -91,7 +96,7 @@ export function useApi(path, params, { refreshMs = 0 } = {}) {
 }
 
 /** How often live dashboards refresh themselves. */
-export const LIVE_REFRESH_MS = 120000;
+export const LIVE_REFRESH_MS = 15000;
 
 /** Debounced value. */
 export function useDebounced(value, delay = 300) {

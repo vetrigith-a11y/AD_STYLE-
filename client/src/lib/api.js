@@ -30,6 +30,7 @@ async function request(method, path, { body, params, raw } = {}) {
     response = await fetch(`${BASE}${path}${toQuery(params)}`, {
       method,
       credentials: "same-origin",
+      cache: method === "GET" ? "no-store" : undefined,
       headers: body && !isForm ? { "Content-Type": "application/json" } : undefined,
       body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
     });
