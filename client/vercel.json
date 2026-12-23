@@ -5,6 +5,10 @@
       "destination": "https://ad-style-adminserver-production.up.railway.app/api/admin/:path*"
     },
     {
+      "source": "/website-files/:path*",
+      "destination": "https://ad-style-adminserver-production.up.railway.app/website-files/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
