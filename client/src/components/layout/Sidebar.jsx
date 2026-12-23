@@ -6,6 +6,7 @@ import {
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../../lib/auth.jsx";
 import { titleCase } from "../../lib/format.js";
+import { BrandLogo } from "../BrandLogo.jsx";
 import { cx } from "../ui/primitives.jsx";
 
 export const NAV = [
@@ -35,21 +36,12 @@ export function Avatar({ user, size = "size-9" }) {
   );
 }
 
-function Brand({ collapsed, store }) {
+function Brand({ collapsed }) {
   return (
-    <div className={cx("flex items-center gap-3 px-2", collapsed && "justify-center px-0")}>
-      {store?.logo ? (
-        <img src={store.logo} alt="" className="size-10 shrink-0 rounded-2xl object-cover ring-1 ring-white/15" />
-      ) : (
-        <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#2a241f] to-[#141110] ring-1 ring-white/15">
-          <span className="font-display text-base font-semibold text-gradient">AD</span>
-        </span>
-      )}
+    <div className={cx("flex flex-col gap-1.5 px-1", collapsed && "items-center px-0")}>
+      <BrandLogo variant={collapsed ? "mark" : "full"} className={collapsed ? undefined : "w-full justify-center"} />
       {!collapsed && (
-        <div className="min-w-0 leading-tight">
-          <p className="font-display text-xl font-semibold tracking-[0.12em] text-ink">{(store?.storeName || "AD STYLE").toUpperCase()}</p>
-          <p className="text-[10px] font-medium tracking-[0.28em] text-accent-2/80 uppercase">Admin Studio</p>
-        </div>
+        <p className="pl-1 text-[10px] font-medium tracking-[0.3em] text-accent-2/80 uppercase">Admin Studio</p>
       )}
     </div>
   );

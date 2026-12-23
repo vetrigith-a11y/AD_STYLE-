@@ -3,6 +3,7 @@ import { Eye, EyeOff, Lock, User } from "lucide-react";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import Background from "../components/layout/Background.jsx";
+import { BrandLogo } from "../components/BrandLogo.jsx";
 import { Button, Field, Input } from "../components/ui/primitives.jsx";
 import { useAuth } from "../lib/auth.jsx";
 
@@ -34,11 +35,10 @@ export default function LoginPage() {
       <Background />
       <motion.div initial={{ opacity: 0, y: 24, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }} className="glass-strong sheen w-full max-w-md rounded-[32px] p-7 sm:p-10">
         <div className="mb-8 text-center">
-          <span className="mx-auto mb-5 grid size-16 place-items-center rounded-3xl bg-gradient-to-br from-[#2a241f] to-[#141110] ring-1 ring-white/15 shadow-glow">
-            <span className="font-display text-2xl font-semibold text-gradient">AD</span>
-          </span>
-          <h1 className="font-display text-3xl font-semibold tracking-[0.14em] text-ink">AD STYLE</h1>
-          <p className="mt-1 text-[11px] font-medium tracking-[0.32em] text-accent-2/80 uppercase">Admin Studio</p>
+          <div className="mb-4 flex justify-center">
+            <BrandLogo variant="full" className="px-5 py-3" imgClassName="h-11 w-auto" />
+          </div>
+          <p className="text-[11px] font-medium tracking-[0.32em] text-accent-2/80 uppercase">Admin Studio</p>
           <p className="mt-5 text-sm text-ink-2">Sign in to manage your store.</p>
         </div>
         <form onSubmit={submit} className="space-y-4" noValidate>
