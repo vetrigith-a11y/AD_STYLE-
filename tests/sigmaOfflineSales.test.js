@@ -5,6 +5,7 @@ import { assertReadOnlySql } from "../server/src/services/sqlServer.js";
 import {
   DEFAULT_STORE_OPENING_DATE,
   buckets as dashboardBuckets,
+  buildMonthlyBreakdownPayload,
   monthlyBusinessPeriods,
   nextBucketKey as dashboardNextBucketKey,
   resolveOpeningDate,
@@ -19,6 +20,7 @@ import {
   localTodayKey,
   offlineBetween,
   offlineDateBounds,
+  offlineMonthlyBreakdown,
   offlineOverviewRanges,
   offlineRecentBills,
   offlineSalesDaily,
@@ -498,5 +500,107 @@ describe("Sigma offline historical sales service", () => {
       earliest: "2026-05-22",
       latest: "2026-12-22",
     });
+  });
+
+  it("computes monthly revenue breakdown with exact November bridge, payment reconciliation, units, and unavailable fallback", async () => {
+    const { query, calls } = createSpyQuery((text) => {
+      if (text.includes("Trans_Inventory_Finance")) {
+        return [
+          {
+            monthKey: "2026-05", bills: 84, gross: 99921.19, discounts: 5560.63, otherCharges: 0,
+            returnBills: 0, returns: 0, netInvoiced: 94360.56, invoiceAmount: 94359, roundedOff: -1.56,
+            cash: 77095, card: 4141, gpay: 13123, paytm: 0, phonepay: 0, cheque: 0, swipe: 0, loan: 0,
+          },
+          {
+            monthKey: "2026-11", bills: 210, gross: 286104.24, discounts: 620.70, otherCharges: 0,
+            returnBills: 5, returns: -6509.71, netInvoiced: 278973.83, invoiceAmount: 278985, roundedOff: 11.17,
+            cash: 80224, card: 38008, gpay: 160753, paytm: 0, phonepay: 0, cheque: 0, swipe: 0, loan: 0,
+          },
+          {
+            monthKey: "2026-12", bills: 96, gross: 102350.90, discounts: 679.77, otherCharges: 0,
+            returnBills: 4, returns: -3047.10, netInvoiced: 98624.03, invoiceAmount: 98624, roundedOff: -0.03,
+            cash: 27739, card: 12332, gpay: 58553, paytm: 0, phonepay: 0, cheque: 0, swipe: 0, loan: 0,
+          },
+        ];
+      }
+      return [
+        { monthKey: "2026-05", unitsSold: 146, unitsReturned: 0 },
+        { monthKey: "2026-11", unitsSold: 556, unitsReturned: 9 },
+        { monthKey: "2026-12", unitsSold: 209, unitsReturned: 4 },
+      ];
+    });
+
+    const periods = monthlyBusinessPeriods({
+      openingDate: "2026-05-22",
+      latestDate: "2026-12-22",
+      todayKey: "2026-12-23",
+    });
+    const offline = await offlineMonthlyBreakdown(periods[0].from, periods[periods.length - 1].nextStart, { query });
+
+    // Read-only, half-open [2026-05-22, 2027-01-01), no double subtraction of ReturnNetAmount
+    assert.equal(calls.length, 2);
+    for (const c of calls) {
+      assert.equal(c.params.from.value, "2026-05-22");
+      assert.equal(c.params.to.value, "2027-01-01");
+      assert.match(c.text, /Date >= @from AND Date < @to/);
+    }
+    assert.doesNotMatch(calls[0].text, /NetInvoiceAmount\s*[-+]\s*ReturnNetAmount/i);
+
+    // Exact November formula bridge: 286104.24 - 620.70 - 6509.71 = 278973.83 (Dec 1 excluded)
+    const nov = offline["2026-11"];
+    const bridge = Math.round((nov.gross - nov.discounts + nov.returns + Number.EPSILON) * 100) / 100;
+    assert.equal(bridge, 278973.83);
+    assert.equal(nov.netInvoiced, 278973.83);
+    assert.equal(nov.returnBills, 5);
+    assert.equal(nov.returns, -6509.71);
+    assert.equal(nov.unitsSold, 556);
+    assert.equal(nov.unitsReturned, 9);
+    assert.equal(nov.netUnits, 547);
+
+    // Payment reconciliation against InvoiceAmount (not NetInvoiceAmount)
+    assert.equal(nov.payments.cash + nov.payments.card + nov.payments.gpay, nov.invoiceAmount);
+    assert.equal(nov.paymentsTotal, 278985);
+    assert.equal(nov.roundingDelta, 11.17);
+
+    // Combined payload keeps online, offline, and combined separate (no fabricated zeros for unavailable online metrics)
+    const payload = buildMonthlyBreakdownPayload({
+      periods,
+      onlineRows: [{ key: "2026-11", orders: 2, cancelled: 1, revenue: 1500.25 }],
+      offlineByMonth: offline,
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+      bounds: { earliest: "2026-05-22", latest: "2026-12-22" },
+    });
+    assert.equal(payload.offlineAvailable, true);
+    assert.equal(payload.months[0].from, "2026-05-22");
+    assert.equal(payload.months[0].nextStart, "2026-06-01");
+    const novOut = payload.months.find((m) => m.key === "2026-11");
+    assert.equal(novOut.online.revenue, 1500.25);
+    assert.equal(novOut.online.orders, 2);
+    assert.equal(novOut.online.gross, null);
+    assert.equal(novOut.online.payments, null);
+    assert.equal(novOut.offline.netInvoiced, 278973.83);
+    assert.equal(novOut.combined.totalSales, 280474.08);
+    assert.equal(novOut.combined.totalRevenue, 280474.08);
+    assert.equal(novOut.combined.netRevenue, 280474.08);
+    assert.equal(novOut.combined.totalOrders, 212);
+
+    // Sigma unavailable fallback: offline and dependent combined totals MUST be null (never fabricated 0)
+    const unavailable = buildMonthlyBreakdownPayload({
+      periods,
+      onlineRows: [{ key: "2026-11", orders: 2, cancelled: 0, revenue: 1500.25 }],
+      offlineByMonth: null,
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+      bounds: null,
+    });
+    assert.equal(unavailable.offlineAvailable, false);
+    const novDown = unavailable.months.find((m) => m.key === "2026-11");
+    assert.equal(novDown.offline, null);
+    assert.equal(novDown.combined.available, false);
+    assert.equal(novDown.combined.totalSales, null);
+    assert.equal(novDown.combined.totalRevenue, null);
+    assert.equal(novDown.combined.totalOrders, null);
+    assert.equal(novDown.online.revenue, 1500.25);
   });
 });

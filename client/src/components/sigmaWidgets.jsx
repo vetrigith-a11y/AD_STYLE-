@@ -1,12 +1,12 @@
-import { AlertTriangle, Globe, Info, Layers, PackageCheck, ShoppingBag, Store, Trophy } from "lucide-react";
+import { AlertTriangle, Calculator, Globe, Info, Layers, PackageCheck, ShoppingBag, Store, Trophy } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Badge, Button, CardHeader, EmptyState, ErrorState, Field, GlassCard, Input, Segmented, Skeleton, StatusBadge, Table, Td, Th, Tr } from "./ui/primitives.jsx";
 import { SigmaId, SigmaUnavailable } from "../pages/SigmaProducts.jsx";
-import { dateTime, money, num } from "../lib/format.js";
+import { dateTime, money, moneyExact, num } from "../lib/format.js";
 import { LIVE_REFRESH_MS, useApi } from "../lib/hooks.js";
 
-const PAYMENT_LABELS = { cash: "Cash", card: "Card", gpay: "GPay", paytm: "Paytm", phonepay: "PhonePe" };
+const PAYMENT_LABELS = { cash: "Cash", card: "Card", gpay: "GPay", paytm: "Paytm", phonepay: "PhonePe", cheque: "Cheque", swipe: "Swipe", loan: "Loan" };
 
 const STORE_TIMEZONE = "Asia/Kolkata";
 
@@ -219,6 +219,125 @@ export function StockAlerts({ delay = 0 }) {
             </li>
           ))}
         </ul>
+      )}
+    </GlassCard>
+  );
+}
+
+/** Expandable per-month revenue formula & channel breakdown (opening date 2026-05-22 onwards). */
+export function MonthlyBreakdown({ delay = 0 }) {
+  const { data, error, reload } = useApi("/dashboard/monthly-breakdown", undefined, { refreshMs: LIVE_REFRESH_MS });
+  const [selectedKey, setSelectedKey] = useState(null);
+  const months = data?.months || [];
+  const defaultMonth = [...months].reverse().find((m) => !m.partial) || months[months.length - 1] || null;
+  const active = months.find((m) => m.key === selectedKey) || defaultMonth;
+  const off = active?.offline || null;
+  const on = active?.online || null;
+  const comb = active?.combined || null;
+  const otherPayments = off
+    ? Object.entries(off.payments).filter(([k, v]) => !["cash", "card", "gpay"].includes(k) && v !== 0)
+    : [];
+  const fmtOrUnavail = (value, fn = moneyExact) => (value == null ? "Unavailable" : fn(value));
+
+  return (
+    <GlassCard className="p-5 sm:p-6" delay={delay}>
+      <CardHeader
+        icon={Calculator}
+        title="Monthly revenue breakdown"
+        subtitle={active ? `${active.rangeLabel} · NetInvoiceAmount formula (returns not subtracted twice)` : "Per-month formula, bills, units and payments from 22 May 2026"}
+        className="mb-4"
+      />
+      {error ? (
+        <ErrorState error={error} onRetry={reload} />
+      ) : !data ? (
+        <div className="grid gap-4 lg:grid-cols-3">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-44 rounded-2xl" />)}</div>
+      ) : !active ? (
+        <EmptyState compact icon={Calculator} title="No monthly periods available" />
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Select month">
+            {months.map((m) => {
+              const isSelected = m.key === active.key;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setSelectedKey(m.key)}
+                  className={isSelected
+                    ? "rounded-full bg-accent px-3 py-1.5 text-xs font-semibold text-white transition"
+                    : "rounded-full bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-ink-2 transition hover:bg-white/[0.1] hover:text-ink"}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4">
+              <p className="mb-3 flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-3 uppercase">
+                <Layers className="size-3.5" /> Totals &amp; channels
+              </p>
+              <dl className="space-y-2">
+                <Row label="Total sales (online + offline)" value={fmtOrUnavail(comb?.totalSales)} strong />
+                <Row label="Total revenue" value={fmtOrUnavail(comb?.totalRevenue)} />
+                <Row label="Online revenue" value={fmtOrUnavail(on?.revenue)} />
+                <Row label="Offline revenue" value={fmtOrUnavail(off?.netInvoiced)} />
+                <Row label="Total orders / bills" value={fmtOrUnavail(comb?.totalOrders, num)} strong />
+                <Row label="Online orders" value={on ? `${num(on.orders)}${on.cancelled ? ` (${num(on.cancelled)} cancelled excl.)` : ""}` : "Unavailable"} />
+                <Row label="Offline shop bills" value={fmtOrUnavail(off?.bills, num)} />
+              </dl>
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4">
+              <p className="mb-3 flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-3 uppercase">
+                <Store className="size-3.5" /> Offline revenue formula
+              </p>
+              {!off ? (
+                <p className="text-xs text-ink-3">Shop billing (Sigma) is unavailable right now. Values are not shown as zero.</p>
+              ) : (
+                <dl className="space-y-2">
+                  <Row label="Gross sales before returns" value={moneyExact(off.gross)} />
+                  <Row label="Summary discounts" value={off.discounts ? `−${moneyExact(Math.abs(off.discounts))}` : moneyExact(0)} />
+                  <Row label={`Returns (${num(off.returnBills)} bills)`} value={moneyExact(off.returns)} />
+                  <Row label="Net revenue (NetInvoiceAmount)" value={moneyExact(off.netInvoiced)} strong />
+                  <Row label="Invoice total (rounded)" value={moneyExact(off.invoiceAmount)} />
+                  <Row label="Rounding delta" value={moneyExact(off.roundingDelta)} />
+                  <Row label="Units sold / returned" value={`${num(off.unitsSold)} / ${num(off.unitsReturned)}`} />
+                </dl>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-4">
+              <p className="mb-3 flex items-center gap-2 text-xs font-semibold tracking-wider text-ink-3 uppercase">
+                <Globe className="size-3.5" /> Payments recorded (offline)
+              </p>
+              {!off ? (
+                <p className="text-xs text-ink-3">Payment breakdown unavailable while shop billing is offline.</p>
+              ) : (
+                <>
+                  <dl className="space-y-2">
+                    <Row label="Cash payments" value={moneyExact(off.payments.cash)} />
+                    <Row label="Card payments" value={moneyExact(off.payments.card)} />
+                    <Row label="GPay payments" value={moneyExact(off.payments.gpay)} />
+                    {otherPayments.length > 0 ? otherPayments.map(([k, v]) => (
+                      <Row key={k} label={PAYMENT_LABELS[k] || k} value={moneyExact(v)} />
+                    )) : (
+                      <Row label="Other methods" value="₹0 (none recorded)" />
+                    )}
+                    <Row label="Total recorded payments" value={moneyExact(off.paymentsTotal)} strong />
+                  </dl>
+                  <p className="mt-3 flex gap-1.5 text-[11px] text-ink-3">
+                    <Info className="mt-0.5 size-3 shrink-0" />
+                    Recorded against InvoiceAmount ({moneyExact(off.invoiceAmount)}). Online gross, returns and payment splits are unavailable from the summary query.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </GlassCard>
   );

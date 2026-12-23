@@ -324,6 +324,85 @@ export async function offlineSeries(unit, since, { query = readQuery, until } = 
   return Object.fromEntries(rows.map((r) => [r.bucket, { revenue: round2(r.net), orders: n(r.bills) }]));
 }
 
+/**
+ * Offline monthly revenue breakdown for half-open [since, until) store-local windows.
+ * Combines dbo.Trans_Inventory_Finance headers (NetInvoiceAmount primary, returns NOT subtracted twice)
+ * with dbo.Trans_Inventory_SOM unit counts. Zero PII, zero cost columns, read-only parameterised SQL.
+ */
+export async function offlineMonthlyBreakdown(since, until, { query = readQuery } = {}) {
+  const params = halfOpenRangeParams(since, until);
+  const [headerRows, unitRows] = await Promise.all([
+    query(`
+      SELECT LEFT(CONVERT(char(10), CAST(Date AS date), 23), 7) AS monthKey,
+             COUNT(*) AS bills,
+             SUM(CAST(ISNULL(NetAmount, 0) AS decimal(19,2))) AS gross,
+             SUM(CAST(ISNULL(DiscountAmount1, 0) + ISNULL(DiscountAmount2, 0) + ISNULL(PointsDiscount, 0) AS decimal(19,2))) AS discounts,
+             SUM(CAST(ISNULL(OtherCharge, 0) AS decimal(19,2))) AS otherCharges,
+             SUM(CASE WHEN ISNULL(ReturnNetAmount, 0) <> 0 THEN 1 ELSE 0 END) AS returnBills,
+             SUM(CAST(ISNULL(ReturnNetAmount, 0) AS decimal(19,2))) AS returns,
+             SUM(CAST(ISNULL(NetInvoiceAmount, 0) AS decimal(19,2))) AS netInvoiced,
+             SUM(CAST(ISNULL(InvoiceAmount, 0) AS decimal(19,2))) AS invoiceAmount,
+             SUM(CAST(ISNULL(RoundedOff, 0) AS decimal(19,2))) AS roundedOff,
+             SUM(CAST(ISNULL(Cash, 0) AS decimal(19,2))) AS cash,
+             SUM(CAST(ISNULL(Card, 0) AS decimal(19,2))) AS card,
+             SUM(CAST(ISNULL(GPay, 0) AS decimal(19,2))) AS gpay,
+             SUM(CAST(ISNULL(Paytm, 0) AS decimal(19,2))) AS paytm,
+             SUM(CAST(ISNULL(PhonePay, 0) AS decimal(19,2))) AS phonepay,
+             SUM(CAST(ISNULL(Cheque, 0) AS decimal(19,2))) AS cheque,
+             SUM(CAST(ISNULL(SwipeAmount, 0) AS decimal(19,2))) AS swipe,
+             SUM(CAST(ISNULL(LoanAmount, 0) AS decimal(19,2))) AS loan
+      FROM dbo.Trans_Inventory_Finance
+      WHERE FormName = N'Sales' AND Type = N'Bill' AND Date >= @from AND Date < @to
+      GROUP BY LEFT(CONVERT(char(10), CAST(Date AS date), 23), 7)`, params),
+    query(`
+      SELECT LEFT(CONVERT(char(10), CAST(Date AS date), 23), 7) AS monthKey,
+             SUM(CASE WHEN Type = N'Bill' THEN CAST(ISNULL(OutputQty, 0) AS decimal(19,3)) ELSE 0 END) AS unitsSold,
+             SUM(CASE WHEN Type = N'Return' THEN CAST(ISNULL(InputQty, 0) AS decimal(19,3)) ELSE 0 END) AS unitsReturned
+      FROM dbo.Trans_Inventory_SOM
+      WHERE FormName = N'Sales' AND Date >= @from AND Date < @to
+      GROUP BY LEFT(CONVERT(char(10), CAST(Date AS date), 23), 7)`, params),
+  ]);
+
+  const unitsByMonth = new Map(unitRows.map((r) => [r.monthKey, r]));
+  const result = {};
+  for (const r of headerRows) {
+    const u = unitsByMonth.get(r.monthKey) || {};
+    const netInvoiced = round2(r.netInvoiced);
+    const invoiceAmount = round2(r.invoiceAmount);
+    const payments = {
+      cash: round2(r.cash),
+      card: round2(r.card),
+      gpay: round2(r.gpay),
+      paytm: round2(r.paytm),
+      phonepay: round2(r.phonepay),
+      cheque: round2(r.cheque),
+      swipe: round2(r.swipe),
+      loan: round2(r.loan),
+    };
+    const paymentsTotal = round2(Object.values(payments).reduce((sum, v) => sum + v, 0));
+    const unitsSold = n(u.unitsSold);
+    const unitsReturned = n(u.unitsReturned);
+    result[r.monthKey] = {
+      bills: n(r.bills),
+      gross: round2(r.gross),
+      discounts: round2(r.discounts),
+      otherCharges: round2(r.otherCharges),
+      returnBills: n(r.returnBills),
+      returns: round2(r.returns),
+      netInvoiced,
+      invoiceAmount,
+      roundedOff: round2(r.roundedOff),
+      roundingDelta: round2(invoiceAmount - netInvoiced),
+      payments,
+      paymentsTotal,
+      unitsSold,
+      unitsReturned,
+      netUnits: unitsSold - unitsReturned,
+    };
+  }
+  return result;
+}
+
 /** Converts a timezone-naive SQL datetime (read by mssql with useUTC: true) from store-local wall clock to its true UTC Date. */
 export function localSqlDateTimeToUtc(value, timeZone = STORE_TIMEZONE) {
   if (!value) return null;

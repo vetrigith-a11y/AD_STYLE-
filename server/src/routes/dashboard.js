@@ -6,9 +6,12 @@ import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import { stockSummary as sigmaStockSummary } from "../services/sigma.js";
 import {
+  OFFLINE_REVENUE_FIELD,
+  OFFLINE_UNVERIFIED_NOTES,
   isSigmaUnavailable,
   isValidYmd,
   offlineDateBounds,
+  offlineMonthlyBreakdown,
   offlineOverviewRanges,
   offlineRecentBills,
   offlineSeries,
@@ -401,6 +404,129 @@ router.get("/breakdown", validate(periodQuery, "query"), asyncHandler(async (req
       value: Number(row.Value || 0),
     }])),
   });
+}));
+
+export function emptyOfflineBreakdownMonth() {
+  return {
+    bills: 0,
+    gross: 0,
+    discounts: 0,
+    otherCharges: 0,
+    returnBills: 0,
+    returns: 0,
+    netInvoiced: 0,
+    invoiceAmount: 0,
+    roundedOff: 0,
+    roundingDelta: 0,
+    payments: { cash: 0, card: 0, gpay: 0, paytm: 0, phonepay: 0, cheque: 0, swipe: 0, loan: 0 },
+    paymentsTotal: 0,
+    unitsSold: 0,
+    unitsReturned: 0,
+    netUnits: 0,
+  };
+}
+
+export function buildMonthlyBreakdownPayload({
+  periods,
+  onlineRows,
+  offlineByMonth,
+  openingDate,
+  openingDateSource,
+  bounds,
+}) {
+  const offlineAvailable = offlineByMonth !== null;
+  const byKey = new Map((onlineRows || []).map((row) => [row.key, row]));
+  const months = periods.map(({ key, label, from, to, nextStart, partial, partialReason, rangeLabel }) => {
+    const onRow = byKey.get(key);
+    const online = {
+      orders: Number(onRow?.orders || 0),
+      cancelled: Number(onRow?.cancelled || 0),
+      revenue: round2(onRow?.revenue || 0),
+      gross: null,
+      discounts: null,
+      returnBills: null,
+      returns: null,
+      unitsSold: null,
+      unitsReturned: null,
+      payments: null,
+    };
+    const offline = offlineAvailable ? (offlineByMonth[key] || emptyOfflineBreakdownMonth()) : null;
+    const totalRevenue = offlineAvailable ? round2(online.revenue + offline.netInvoiced) : null;
+    const totalOrders = offlineAvailable ? online.orders + offline.bills : null;
+    return {
+      key,
+      label,
+      from,
+      to,
+      nextStart,
+      partial,
+      partialReason,
+      rangeLabel,
+      online,
+      offline,
+      combined: {
+        available: offlineAvailable,
+        totalSales: totalRevenue,
+        totalRevenue,
+        netRevenue: totalRevenue,
+        totalOrders,
+      },
+    };
+  });
+  return {
+    timeZone: TIMEZONE,
+    revenueField: OFFLINE_REVENUE_FIELD,
+    offlineAvailable,
+    periodMeta: {
+      openingDate,
+      openingDateSource,
+      earliestTransactionDate: bounds?.earliest || null,
+      latestTransactionDate: bounds?.latest || null,
+    },
+    months,
+    notes: [...OFFLINE_UNVERIFIED_NOTES],
+  };
+}
+
+router.get("/monthly-breakdown", asyncHandler(async (_req, res) => {
+  if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
+  const todayKey = iso(localToday());
+  const { openingDate, openingDateSource } = resolveOpeningDate();
+  const bounds = await offlineDateBounds().catch((error) => {
+    if (!isSigmaUnavailable(error)) throw error;
+    return null;
+  });
+  const latestDate = bounds?.latest && bounds.latest >= openingDate && bounds.latest <= todayKey
+    ? bounds.latest
+    : todayKey;
+  const periods = monthlyBusinessPeriods({ openingDate, latestDate, todayKey });
+  if (!periods.length) {
+    return res.json(buildMonthlyBreakdownPayload({
+      periods: [],
+      onlineRows: [],
+      offlineByMonth: bounds !== null ? {} : null,
+      openingDate,
+      openingDateSource,
+      bounds,
+    }));
+  }
+  const since = periods[0].from;
+  const until = periods[periods.length - 1].nextStart;
+  const [onlineRows, offlineByMonth] = await Promise.all([
+    customerCommerceSql.salesByRanges(periods.map(({ key, start, end }) => ({ key, start, end }))),
+    offlineMonthlyBreakdown(since, until).catch((error) => {
+      if (!isSigmaUnavailable(error)) throw error;
+      return null;
+    }),
+  ]);
+  return res.json(buildMonthlyBreakdownPayload({
+    periods,
+    onlineRows,
+    offlineByMonth,
+    openingDate,
+    openingDateSource,
+    bounds,
+  }));
 }));
 
 router.get("/low-stock", asyncHandler(async (req, res) => {
