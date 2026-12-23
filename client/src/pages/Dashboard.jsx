@@ -27,12 +27,12 @@ export default function Dashboard() {
         <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3">
           {!data ? Array.from({ length: 9 }, (_, i) => <StatCardSkeleton key={i} />) : (
             <>
-              <StatCard icon={CalendarDays} label="Today's Revenue" value={money(data.todayRevenue.total.revenue)}
-                sub={`Online ${money(data.todayRevenue.online.revenue)} · Offline ${off(data.todayRevenue.offline?.revenue, money)}`} delay={0} to="/analytics" />
-              <StatCard icon={CalendarRange} label={`This month · ${data.thisMonth.label}`} value={money(data.thisMonth.total.revenue)}
-                sub={`${range(data.thisMonth)} · Online ${money(data.thisMonth.online.revenue)} · Offline ${off(data.thisMonth.offline?.revenue, money)}`} tone="ok" delay={0.02} to="/analytics" />
-              <StatCard icon={CalendarCheck} label={`Last month · ${data.lastMonth.label}`} value={money(data.lastMonth.total.revenue)} trend={data.lastMonth.change.revenue ?? undefined} trendLabel={`vs ${data.lastMonth.compareTo}`}
-                sub={`${range(data.lastMonth)} · Online ${money(data.lastMonth.online.revenue)} · Offline ${off(data.lastMonth.offline?.revenue, money)}`} tone="gold" delay={0.03} to="/analytics" />
+              <StatCard icon={CalendarDays} label="Today's Gross Sales" value={money(data.todayRevenue.total.gross ?? data.todayRevenue.total.revenue)}
+                sub={`Net ${money(data.todayRevenue.total.revenue)} · Online ${money(data.todayRevenue.online.revenue)} · Offline gross ${off(data.todayRevenue.offline?.gross ?? data.todayRevenue.offline?.revenue, money)}`} delay={0} to="/analytics" />
+              <StatCard icon={CalendarRange} label={`This month gross · ${data.thisMonth.label}`} value={money(data.thisMonth.total.gross ?? data.thisMonth.total.revenue)}
+                sub={`${range(data.thisMonth)} · Net ${money(data.thisMonth.total.revenue)} · Online ${money(data.thisMonth.online.revenue)} · Offline ${off(data.thisMonth.offline?.gross ?? data.thisMonth.offline?.revenue, money)}`} tone="ok" delay={0.02} to="/analytics" />
+              <StatCard icon={CalendarCheck} label={`Last month gross · ${data.lastMonth.label}`} value={money(data.lastMonth.total.gross ?? data.lastMonth.total.revenue)} trend={data.lastMonth.change.gross ?? data.lastMonth.change.revenue ?? undefined} trendLabel={`vs ${data.lastMonth.compareTo}`}
+                sub={`${range(data.lastMonth)} · Net ${money(data.lastMonth.total.revenue)} · Online ${money(data.lastMonth.online.revenue)} · Offline ${off(data.lastMonth.offline?.gross ?? data.lastMonth.offline?.revenue, money)}`} tone="gold" delay={0.03} to="/analytics" />
               <StatCard icon={Globe} label="Online Orders · this month" value={num(data.thisMonth.online.orders)}
                 sub={`${num(data.todayRevenue.online.orders)} today · ${num(data.lastMonth.online.orders)} last month`} tone="accent" delay={0.06} to="/orders" />
               <StatCard icon={Store} label="Offline Orders · this month" value={off(data.thisMonth.offline?.orders, num)}

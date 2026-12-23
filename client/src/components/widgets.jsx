@@ -81,7 +81,7 @@ export function SalesCharts({ layout = "dashboard" }) {
         <CardHeader
           icon={Wallet}
           title="Revenue overview"
-          subtitle={t ? `${money(t.totalRevenue)} in the ${RANGE_TEXT[range]} · online ${money(t.revenue)} · offline ${money(t.offlineRevenue)}${offlineNote}` : "Loading…"}
+          subtitle={t ? `${money(t.totalGross ?? t.totalRevenue)} gross · ${money(t.totalRevenue)} net · online ${money(t.revenue)} · offline net ${money(t.offlineRevenue)}${offlineNote}` : "Loading…"}
           className="mb-4"
         />
         <div className={cx(loading && data && "opacity-60 transition-opacity")}>{content(<ChannelChart kind="revenue" series={data?.series || []} toolbar={filter} />)}</div>
