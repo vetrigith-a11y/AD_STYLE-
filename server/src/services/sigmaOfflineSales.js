@@ -268,15 +268,16 @@ export async function offlineOverviewRanges(windows, { query = readQuery } = {})
   const rows = await query(`
     SELECT w.BucketKey,
            COUNT(f.ID) AS bills,
+           COALESCE(SUM(CAST(f.NetAmount AS decimal(19,2))), 0) AS gross,
            COALESCE(SUM(CAST(f.NetInvoiceAmount AS decimal(19,2))), 0) AS net
     FROM (VALUES ${values.join(", ")}) AS w(BucketKey, FromDate, ToDate)
     LEFT JOIN dbo.Trans_Inventory_Finance f
       ON f.FormName = N'Sales' AND f.Type = N'Bill'
      AND f.Date >= w.FromDate AND f.Date < w.ToDate
     GROUP BY w.BucketKey`, params);
-  const out = Object.fromEntries(windows.map(({ key }) => [key, { revenue: 0, orders: 0 }]));
+  const out = Object.fromEntries(windows.map(({ key }) => [key, { revenue: 0, gross: 0, orders: 0 }]));
   for (const row of rows) {
-    out[row.BucketKey] = { revenue: round2(row.net), orders: n(row.bills) };
+    out[row.BucketKey] = { revenue: round2(row.net), gross: round2(row.gross), orders: n(row.bills) };
   }
   return out;
 }
@@ -317,11 +318,12 @@ export async function offlineSeries(unit, since, { query = readQuery, until } = 
   const rows = await query(`
     SELECT ${keyExpr} AS bucket,
            COUNT(*) AS bills,
+           SUM(CAST(NetAmount AS decimal(19,2))) AS gross,
            SUM(CAST(NetInvoiceAmount AS decimal(19,2))) AS net
     FROM dbo.Trans_Inventory_Finance
     WHERE FormName = N'Sales' AND Type = N'Bill' AND Date >= @since${upperFilter}
     GROUP BY ${keyExpr}`, params);
-  return Object.fromEntries(rows.map((r) => [r.bucket, { revenue: round2(r.net), orders: n(r.bills) }]));
+  return Object.fromEntries(rows.map((r) => [r.bucket, { revenue: round2(r.net), gross: round2(r.gross), orders: n(r.bills) }]));
 }
 
 /**

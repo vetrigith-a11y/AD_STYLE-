@@ -241,8 +241,9 @@ router.get("/sales", validate(z.object({
     const series = periods.map(({ key, label, from, to, nextStart, partial, partialReason, rangeLabel }) => {
       const onlineRevenue = Number(byKey.get(key)?.revenue || 0);
       const onlineOrders = Number(byKey.get(key)?.orders || 0);
-      const offlineBucket = offlineAvailable ? (offlineByBucket[key] || { revenue: 0, orders: 0 }) : null;
+      const offlineBucket = offlineAvailable ? (offlineByBucket[key] || { revenue: 0, gross: 0, orders: 0 }) : null;
       const offlineRevenue = offlineBucket ? Number(offlineBucket.revenue || 0) : null;
+      const offlineGross = offlineBucket ? Number(offlineBucket.gross ?? offlineBucket.revenue ?? 0) : null;
       const offlineOrders = offlineBucket ? Number(offlineBucket.orders || 0) : null;
       return {
         key,
@@ -257,8 +258,10 @@ router.get("/sales", validate(z.object({
         orders: onlineOrders,
         cancelled: Number(byKey.get(key)?.cancelled || 0),
         offlineRevenue,
+        offlineGross,
         offlineOrders,
         totalRevenue: offlineAvailable ? round2(onlineRevenue + offlineRevenue) : onlineRevenue,
+        totalGross: offlineAvailable ? round2(onlineRevenue + offlineGross) : onlineRevenue,
         totalOrders: offlineAvailable ? onlineOrders + offlineOrders : onlineOrders,
       };
     });
@@ -266,6 +269,7 @@ router.get("/sales", validate(z.object({
     const onlineRevenueTotal = round2(sum("revenue"));
     const onlineOrdersTotal = sum("orders");
     const offlineRevenueTotal = offlineAvailable ? round2(sum("offlineRevenue")) : null;
+    const offlineGrossTotal = offlineAvailable ? round2(sum("offlineGross")) : null;
     const offlineOrdersTotal = offlineAvailable ? sum("offlineOrders") : null;
     return res.json({
       range,
@@ -283,8 +287,10 @@ router.get("/sales", validate(z.object({
         orders: onlineOrdersTotal,
         cancelled: sum("cancelled"),
         offlineRevenue: offlineRevenueTotal,
+        offlineGross: offlineGrossTotal,
         offlineOrders: offlineOrdersTotal,
         totalRevenue: offlineAvailable ? round2(onlineRevenueTotal + offlineRevenueTotal) : onlineRevenueTotal,
+        totalGross: offlineAvailable ? round2(onlineRevenueTotal + offlineGrossTotal) : onlineRevenueTotal,
         totalOrders: offlineAvailable ? onlineOrdersTotal + offlineOrdersTotal : onlineOrdersTotal,
       },
     });
@@ -592,11 +598,12 @@ router.get("/overview", asyncHandler(async (_req, res) => {
     revenue: Number(byKey.get(key)?.revenue || 0),
     orders: Number(byKey.get(key)?.orders || 0),
   });
-  const offlineStats = (key) => (offlineAvailable ? (offlineRanges[key] || { revenue: 0, orders: 0 }) : null);
+  const offlineStats = (key) => (offlineAvailable ? (offlineRanges[key] || { revenue: 0, gross: 0, orders: 0 }) : null);
   const combine = (online, offline) => (offlineAvailable ? {
     revenue: round2(online.revenue + offline.revenue),
+    gross: round2(online.revenue + Number(offline.gross ?? offline.revenue)),
     orders: online.orders + offline.orders,
-  } : online);
+  } : { ...online, gross: online.revenue });
 
   const todayOnline = onlineStats("today");
   const thisOnline = onlineStats("this");
@@ -653,6 +660,7 @@ router.get("/overview", asyncHandler(async (_req, res) => {
       compareToRange: { from: prevStartKey, to: iso(prevMonthEndDate) },
       change: {
         revenue: pctChange(lastTotal.revenue, prevTotal.revenue),
+        gross: pctChange(lastTotal.gross, prevTotal.gross),
         orders: pctChange(lastTotal.orders, prevTotal.orders),
       },
       online: lastOnline,

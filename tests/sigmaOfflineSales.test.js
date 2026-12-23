@@ -129,10 +129,10 @@ describe("Sigma offline historical sales service", () => {
 
   it("computes half-open IST overview windows with exact November 1–30 boundaries", async () => {
     const { query, calls } = createSpyQuery(() => [
-      { BucketKey: "today", bills: 3, net: 4200.5 },
-      { BucketKey: "this", bills: 85, net: 98500.25 },
-      { BucketKey: "last", bills: 190, net: 215400.75 },
-      { BucketKey: "prev", bills: 175, net: 199000.0 },
+      { BucketKey: "today", bills: 3, gross: 4300.0, net: 4200.5 },
+      { BucketKey: "this", bills: 85, gross: 102350.9, net: 98500.25 },
+      { BucketKey: "last", bills: 210, gross: 286104.24, net: 278973.83 },
+      { BucketKey: "prev", bills: 175, gross: 205000.0, net: 199000.0 },
     ]);
 
     const result = await offlineOverviewRanges([
@@ -145,9 +145,9 @@ describe("Sigma offline historical sales service", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].params.from2.value, "2026-11-01");
     assert.equal(calls[0].params.to2.value, "2026-12-01");
-    assert.deepEqual(result.last, { revenue: 215400.75, orders: 190 });
-    assert.deepEqual(result.this, { revenue: 98500.25, orders: 85 });
-    assert.deepEqual(result.today, { revenue: 4200.5, orders: 3 });
+    assert.deepEqual(result.last, { revenue: 278973.83, gross: 286104.24, orders: 210 });
+    assert.deepEqual(result.this, { revenue: 98500.25, gross: 102350.9, orders: 85 });
+    assert.deepEqual(result.today, { revenue: 4200.5, gross: 4300, orders: 3 });
   });
 
   it("returns best sellers, series, between, and PII-free recent bills", async () => {
@@ -173,11 +173,11 @@ describe("Sigma offline historical sales service", () => {
     }]);
 
     const { query: seriesQuery } = createSpyQuery(() => [
-      { bucket: "2026-11", bills: 190, net: 215400.75 },
-      { bucket: "2026-12", bills: 85, net: 98500.25 },
+      { bucket: "2026-11", bills: 190, gross: 221000.0, net: 215400.75 },
+      { bucket: "2026-12", bills: 85, gross: 102000.0, net: 98500.25 },
     ]);
     const series = await offlineSeries("month", "2026-01-01", { query: seriesQuery });
-    assert.deepEqual(series["2026-11"], { revenue: 215400.75, orders: 190 });
+    assert.deepEqual(series["2026-11"], { revenue: 215400.75, gross: 221000, orders: 190 });
 
     const { query: betweenQuery } = createSpyQuery(() => [{ bills: 5, net: 7500.1 }]);
     assert.deepEqual(await offlineBetween("2026-11-01", "2026-11-02", { query: betweenQuery }), {
@@ -316,15 +316,15 @@ describe("Sigma offline historical sales service", () => {
 
     // 4. offlineSeries emits strict half-open Date >= @since AND Date < @until
     const { query, calls } = createSpyQuery(() => [
-      { bucket: "2026-11", bills: 210, net: 278973.83 },
-      { bucket: "2026-12", bills: 96, net: 98624.03 },
+      { bucket: "2026-11", bills: 210, gross: 286104.24, net: 278973.83 },
+      { bucket: "2026-12", bills: 96, gross: 102350.90, net: 98624.03 },
     ]);
     const series = await offlineSeries("month", "2026-01-01", { query, until: "2027-01-01" });
     assert.match(calls[0].text, /Date >= @since AND Date < @until/);
     assert.equal(calls[0].params.since.value, "2026-01-01");
     assert.equal(calls[0].params.until.value, "2027-01-01");
-    assert.deepEqual(series["2026-11"], { revenue: 278973.83, orders: 210 });
-    assert.deepEqual(series["2026-12"], { revenue: 98624.03, orders: 96 });
+    assert.deepEqual(series["2026-11"], { revenue: 278973.83, gross: 286104.24, orders: 210 });
+    assert.deepEqual(series["2026-12"], { revenue: 98624.03, gross: 102350.9, orders: 96 });
     await assert.rejects(() => offlineSeries("month", "2026-12-01", { query, until: "2026-12-01" }), TypeError);
 
     // 5. Online + Offline = Total reconciliation (keeping channels separate)
