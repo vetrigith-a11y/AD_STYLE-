@@ -3,8 +3,11 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { assertReadOnlySql } from "../server/src/services/sqlServer.js";
 import {
+  DEFAULT_STORE_OPENING_DATE,
   buckets as dashboardBuckets,
+  monthlyBusinessPeriods,
   nextBucketKey as dashboardNextBucketKey,
+  resolveOpeningDate,
   zonedMidnight as dashboardZonedMidnight,
 } from "../server/src/routes/dashboard.js";
 import {
@@ -14,6 +17,7 @@ import {
   isValidYmd,
   localTodayKey,
   offlineBetween,
+  offlineDateBounds,
   offlineOverviewRanges,
   offlineRecentBills,
   offlineSalesDaily,
@@ -323,5 +327,172 @@ describe("Sigma offline historical sales service", () => {
     const totalNov = Math.round((onlineNov + offlineNov + Number.EPSILON) * 100) / 100;
     assert.equal(totalNov, 280474.08);
     assert.notEqual(onlineNov, offlineNov);
+  });
+
+  it("configures 2026-05-22 as explicit reporting opening date without earliest-bill fallback", async () => {
+    // 1. Explicit default opening date is owner-confirmed 2026-05-22
+    assert.equal(DEFAULT_STORE_OPENING_DATE, "2026-05-22");
+    assert.deepEqual(resolveOpeningDate(""), {
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+    });
+    assert.deepEqual(resolveOpeningDate(undefined), {
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+    });
+    assert.deepEqual(resolveOpeningDate("2026-02-31"), {
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+    });
+    assert.deepEqual(resolveOpeningDate("not-a-date"), {
+      openingDate: "2026-05-22",
+      openingDateSource: "configured-default",
+    });
+    assert.deepEqual(resolveOpeningDate("2026-05-26"), {
+      openingDate: "2026-05-26",
+      openingDateSource: "STORE_OPENING_DATE",
+    });
+
+    // 2. dashboard.js must NOT fall back to sigma-earliest-bill or rolling-12m-fallback
+    const dashboardSource = await readFile(
+      new URL("../server/src/routes/dashboard.js", import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(dashboardSource, /sigma-earliest-bill|rolling-12m-fallback|openingDate\s*=\s*.*bounds\?\.earliest/);
+    assert.match(dashboardSource, /export const DEFAULT_STORE_OPENING_DATE = "2026-05-22"/);
+    assert.match(dashboardSource, /offlineAvailable/);
+    assert.match(dashboardSource, /periodMeta:/);
+    assert.match(dashboardSource, /totalRevenue:/);
+    assert.match(dashboardSource, /totalOrders:/);
+
+    // 3. First period is [2026-05-22, 2026-06-01); May 21 excluded; Dec starts 2026-12-01 through latestDate
+    const periods = monthlyBusinessPeriods({
+      openingDate: DEFAULT_STORE_OPENING_DATE,
+      latestDate: "2026-12-22",
+      todayKey: "2026-12-23",
+    });
+    assert.equal(periods.length, 8);
+    assert.equal(periods[0].key, "2026-05");
+    assert.equal(periods[0].from, "2026-05-22");
+    assert.equal(periods[0].to, "2026-05-31");
+    assert.equal(periods[0].nextStart, "2026-06-01");
+    assert.equal(periods[0].partial, true);
+    assert.equal(periods[0].partialReason, "opening");
+    assert.equal(periods[0].rangeLabel, "22 May 2026 → 1 Jun 2026");
+
+    assert.equal(periods[1].key, "2026-06");
+    assert.equal(periods[1].from, "2026-06-01");
+    assert.equal(periods[1].to, "2026-06-30");
+    assert.equal(periods[1].nextStart, "2026-07-01");
+    assert.equal(periods[1].partial, false);
+    assert.equal(periods[1].rangeLabel, "1 Jun 2026 → 1 Jul 2026");
+
+    assert.equal(periods[6].key, "2026-11");
+    assert.equal(periods[6].from, "2026-11-01");
+    assert.equal(periods[6].to, "2026-11-30");
+    assert.equal(periods[6].nextStart, "2026-12-01");
+    assert.equal(periods[6].rangeLabel, "1 Nov 2026 → 1 Dec 2026");
+
+    assert.equal(periods[7].key, "2026-12");
+    assert.equal(periods[7].from, "2026-12-01");
+    assert.equal(periods[7].to, "2026-12-22");
+    assert.equal(periods[7].nextStart, "2027-01-01");
+    assert.equal(periods[7].partial, true);
+    assert.equal(periods[7].partialReason, "current");
+    assert.equal(periods[7].rangeLabel, "1 Dec 2026 → 22 Dec 2026");
+
+    // 4. Every period uses contiguous half-open IST instants [start, end)
+    for (let i = 0; i < periods.length - 1; i += 1) {
+      assert.equal(periods[i].nextStart, periods[i + 1].from);
+      assert.equal(periods[i].end.getTime(), periods[i + 1].start.getTime());
+    }
+
+    // 5. Boundary transactions: May 21 excluded, May 22-31 included, June 1 in June, Dec 1 in Dec
+    const boundaryTxns = [
+      { id: "MAY-21", at: new Date("2026-05-21T18:29:59.999Z"), amount: 100.00 }, // 2026-05-21 23:59:59.999 IST
+      { id: "MAY-22-START", at: new Date("2026-05-21T18:30:00.000Z"), amount: 6017.90 }, // 2026-05-22 00:00:00 IST
+      { id: "MAY-25-GENUINE", at: new Date("2026-05-25T10:00:00.000Z"), amount: 23671.08 }, // May 23-25
+      { id: "MAY-31-END", at: new Date("2026-05-31T18:29:59.999Z"), amount: 64671.58 }, // May 26-31
+      { id: "JUN-1-EXACT", at: new Date("2026-05-31T18:30:00.000Z"), amount: 226448.00 }, // 2026-06-01 00:00:00 IST
+      { id: "NOV-30-END", at: new Date("2026-11-30T18:29:59.999Z"), amount: 278973.83 }, // 2026-11-30 23:59:59.999 IST
+      { id: "DEC-1-EXACT", at: new Date("2026-11-30T18:30:00.000Z"), amount: 98624.03 }, // 2026-12-01 00:00:00 IST
+      { id: "JAN-1-NEXT", at: new Date("2026-12-31T18:30:00.000Z"), amount: 999.00 }, // 2027-01-01 00:00:00 IST
+    ];
+    const placed = [];
+    const byMonth = {};
+    for (const p of periods) {
+      byMonth[p.key] = 0;
+      for (const tx of boundaryTxns) {
+        const ms = tx.at.getTime();
+        if (ms >= p.start.getTime() && ms < p.end.getTime()) {
+          placed.push({ key: p.key, id: tx.id });
+          byMonth[p.key] = Math.round((byMonth[p.key] + tx.amount + Number.EPSILON) * 100) / 100;
+        }
+      }
+    }
+    assert.deepEqual(placed, [
+      { key: "2026-05", id: "MAY-22-START" },
+      { key: "2026-05", id: "MAY-25-GENUINE" },
+      { key: "2026-05", id: "MAY-31-END" },
+      { key: "2026-06", id: "JUN-1-EXACT" },
+      { key: "2026-11", id: "NOV-30-END" },
+      { key: "2026-12", id: "DEC-1-EXACT" },
+    ]);
+    // Verified May 22-31 total = 29,688.98 (May 22-25) + 64,671.58 (May 26-31) = 94,360.56
+    assert.equal(byMonth["2026-05"], 94360.56);
+    assert.equal(byMonth["2026-06"], 226448);
+    assert.equal(byMonth["2026-11"], 278973.83);
+    assert.equal(byMonth["2026-12"], 98624.03);
+
+    // 6. Future opening date returns empty periods (never clamps backward into pre-opening dates)
+    assert.deepEqual(monthlyBusinessPeriods({
+      openingDate: "2027-02-01",
+      latestDate: "2026-12-22",
+      todayKey: "2026-12-23",
+    }), []);
+
+    // 7. Year rollover (2026-12 -> 2027-01) and leap-year vs non-leap February boundaries
+    const rollover = monthlyBusinessPeriods({
+      openingDate: "2026-12-01",
+      latestDate: "2028-03-10",
+      todayKey: "2028-03-10",
+    });
+    const feb2027 = rollover.find((p) => p.key === "2027-02");
+    const feb2028 = rollover.find((p) => p.key === "2028-02");
+    assert.equal(rollover[0].nextStart, "2027-01-01");
+    assert.equal(rollover[1].from, "2027-01-01");
+    assert.equal(feb2027.to, "2027-02-28");
+    assert.equal(feb2027.nextStart, "2027-03-01");
+    assert.equal(feb2028.to, "2028-02-29");
+    assert.equal(feb2028.nextStart, "2028-03-01");
+
+    // 8. offlineSeries uses [2026-05-22, 2027-01-01) half-open query with NetInvoiceAmount (returns not subtracted twice)
+    const { query, calls } = createSpyQuery(() => [
+      { bucket: "2026-05", bills: 84, net: 94360.56 },
+      { bucket: "2026-11", bills: 210, net: 278973.83 },
+      { bucket: "2026-12", bills: 96, net: 98624.03 },
+    ]);
+    const series = await offlineSeries("month", periods[0].from, { query, until: periods[periods.length - 1].nextStart });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].params.since.value, "2026-05-22");
+    assert.equal(calls[0].params.until.value, "2027-01-01");
+    assert.match(calls[0].text, /SUM\(CAST\(NetInvoiceAmount AS decimal\(19,2\)\)\) AS net/);
+    assert.doesNotMatch(calls[0].text, /ReturnNetAmount/i);
+
+    // Online + Offline = Total reconciliation keeping channels separate
+    const onlineMay = 2500.44;
+    const offlineMay = series["2026-05"].revenue;
+    assert.equal(Math.round((onlineMay + offlineMay + Number.EPSILON) * 100) / 100, 96861);
+    assert.notEqual(onlineMay, offlineMay);
+
+    // 9. Read-only offlineDateBounds() returns metadata without PII
+    const boundsSpy = createSpyQuery(() => [{
+      earliest: new Date("2026-05-22T00:00:00.000Z"),
+      latest: new Date("2026-12-22T00:00:00.000Z"),
+    }]);
+    assert.deepEqual(await offlineDateBounds({ query: boundsSpy.query }), {
+      earliest: "2026-05-22",
+      latest: "2026-12-22",
+    });
   });
 });

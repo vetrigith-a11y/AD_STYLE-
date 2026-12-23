@@ -59,7 +59,7 @@ function SeriesTable({ rows, columns }) {
       <tbody>
         {rows.map((row) => (
           <tr key={row.key} className="border-t border-white/[0.05]">
-            {columns.map((column) => <td key={column.key} className={cx("px-2 py-1.5 text-ink-2", column.align === "right" && "text-right tabular-nums")}>{column.format ? column.format(row[column.key]) : row[column.key]}</td>)}
+            {columns.map((column) => <td key={column.key} className={cx("px-2 py-1.5 text-ink-2", column.align === "right" && "text-right tabular-nums")}>{column.format ? column.format(row[column.key], row) : row[column.key]}</td>)}
           </tr>
         ))}
       </tbody>
@@ -140,7 +140,8 @@ function ChannelTooltip({ active, payload, label, format, totalKey }) {
   const point = payload[0].payload;
   return (
     <div className="glass-strong min-w-40 rounded-xl px-3 py-2 text-xs">
-      <p className="mb-1 font-semibold text-ink">{label}</p>
+      <p className="font-semibold text-ink">{label}</p>
+      {point.rangeLabel && <p className="mb-1 text-[10px] text-ink-3">{point.rangeLabel}</p>}
       {payload.map((entry) => (
         <p key={entry.dataKey} className="flex items-center justify-between gap-4 text-ink-2">
           <span className="flex items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: entry.color }} />{entry.name}</span>
@@ -162,7 +163,7 @@ export function ChannelChart({ series, kind = "revenue", height = 280, toolbar }
       height={height}
       toolbar={<>{toolbar}<ChannelLegend /></>}
       table={<SeriesTable rows={series} columns={[
-        { key: "label", label: "Period" },
+        { key: "label", label: "Period", format: (value, row) => (row.rangeLabel ? <><span className="font-medium text-ink">{value}</span><span className="block text-[10px] text-ink-3">{row.rangeLabel}</span></> : value) },
         { key: onKey, label: "Online", align: "right", format },
         { key: offKey, label: "Offline", align: "right", format },
         { key: totalKey, label: "Total", align: "right", format },

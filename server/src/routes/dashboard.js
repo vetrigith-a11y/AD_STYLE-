@@ -7,6 +7,8 @@ import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import { stockSummary as sigmaStockSummary } from "../services/sigma.js";
 import {
   isSigmaUnavailable,
+  isValidYmd,
+  offlineDateBounds,
   offlineOverviewRanges,
   offlineRecentBills,
   offlineSeries,
@@ -126,11 +128,165 @@ export function buckets(range, now = new Date()) {
 const RANGE_UNITS = { daily: "day", weekly: "week", monthly: "month", yearly: "year" };
 const round2 = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 
+/** Owner-confirmed business reporting opening date (May 22–25, 2026 bills confirmed genuine sales). */
+export const DEFAULT_STORE_OPENING_DATE = "2026-05-22";
+
+export function resolveOpeningDate(envValue = process.env.STORE_OPENING_DATE) {
+  const raw = String(envValue ?? "").trim();
+  if (raw && isValidYmd(raw)) {
+    return { openingDate: raw, openingDateSource: "STORE_OPENING_DATE" };
+  }
+  return { openingDate: DEFAULT_STORE_OPENING_DATE, openingDateSource: "configured-default" };
+}
+
+export function monthlyBusinessPeriods({ openingDate, latestDate, todayKey }) {
+  const today = iso(localToday());
+  const effectiveToday = isValidYmd(todayKey) ? todayKey : today;
+  const endLimit = isValidYmd(latestDate) ? latestDate : effectiveToday;
+  const startYmd = isValidYmd(openingDate) ? openingDate : DEFAULT_STORE_OPENING_DATE;
+  if (startYmd > endLimit) return [];
+  const lastMonthKey = endLimit.slice(0, 7);
+  const fmtRangeDay = (ymd) => {
+    const d = new Date(`${ymd}T00:00:00.000Z`);
+    return `${d.getUTCDate()} ${monthShort(d)} ${d.getUTCFullYear()}`;
+  };
+  const periods = [];
+  let cursorStart = startYmd;
+  let monthKey = cursorStart.slice(0, 7);
+  while (monthKey <= lastMonthKey) {
+    const nextMonthKey = nextBucketKey("monthly", monthKey);
+    const nextStart = `${nextMonthKey}-01`;
+    const isFinal = monthKey === lastMonthKey;
+    const isPartialFirst = cursorStart !== `${monthKey}-01`;
+    const displayEnd = isFinal
+      ? endLimit
+      : iso(new Date(new Date(`${nextStart}T00:00:00.000Z`).getTime() - DAY));
+    const d = new Date(`${monthKey}-01T00:00:00.000Z`);
+    const baseLabel = `${monthShort(d)} ${String(d.getUTCFullYear()).slice(2)}`;
+    const rangeLabel = `${fmtRangeDay(cursorStart)} → ${isFinal ? fmtRangeDay(displayEnd) : fmtRangeDay(nextStart)}`;
+    periods.push({
+      key: monthKey,
+      label: baseLabel,
+      from: cursorStart,
+      to: displayEnd,
+      nextStart,
+      partial: isPartialFirst || isFinal,
+      partialReason: isPartialFirst ? "opening" : isFinal ? "current" : null,
+      rangeLabel,
+      start: zonedMidnight(cursorStart),
+      end: zonedMidnight(nextStart),
+    });
+    cursorStart = nextStart;
+    monthKey = nextMonthKey;
+  }
+  return periods;
+}
+
 router.get("/sales", validate(z.object({
   range: z.enum(["daily", "weekly", "monthly", "yearly"]).default("monthly"),
 }).passthrough(), "query"), asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
   const { range } = req.q;
+  const todayKey = iso(localToday());
+
+  if (range === "monthly") {
+    const { openingDate, openingDateSource } = resolveOpeningDate();
+    const bounds = await offlineDateBounds().catch((error) => {
+      if (!isSigmaUnavailable(error)) throw error;
+      return null;
+    });
+    // Use Sigma bounds strictly to cap the final partial month's display date — never for the opening date.
+    const latestDate = bounds?.latest && bounds.latest >= openingDate && bounds.latest <= todayKey
+      ? bounds.latest
+      : todayKey;
+    const periods = monthlyBusinessPeriods({ openingDate, latestDate, todayKey });
+    if (!periods.length) {
+      const offlineAvailable = bounds !== null;
+      return res.json({
+        range,
+        timeZone: TIMEZONE,
+        offlineAvailable,
+        periodMeta: {
+          openingDate,
+          openingDateSource,
+          earliestTransactionDate: bounds?.earliest || null,
+          latestTransactionDate: bounds?.latest || null,
+        },
+        series: [],
+        totals: {
+          revenue: 0,
+          orders: 0,
+          cancelled: 0,
+          offlineRevenue: offlineAvailable ? 0 : null,
+          offlineOrders: offlineAvailable ? 0 : null,
+          totalRevenue: 0,
+          totalOrders: 0,
+        },
+      });
+    }
+    const since = periods[0].from;
+    const until = periods[periods.length - 1].nextStart;
+    const [rows, offlineByBucket] = await Promise.all([
+      customerCommerceSql.salesByRanges(periods.map(({ key, start, end }) => ({ key, start, end }))),
+      offlineSeries("month", since, { until }).catch((error) => {
+        if (!isSigmaUnavailable(error)) throw error;
+        return null;
+      }),
+    ]);
+    const offlineAvailable = offlineByBucket !== null;
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    const series = periods.map(({ key, label, from, to, nextStart, partial, partialReason, rangeLabel }) => {
+      const onlineRevenue = Number(byKey.get(key)?.revenue || 0);
+      const onlineOrders = Number(byKey.get(key)?.orders || 0);
+      const offlineBucket = offlineAvailable ? (offlineByBucket[key] || { revenue: 0, orders: 0 }) : null;
+      const offlineRevenue = offlineBucket ? Number(offlineBucket.revenue || 0) : null;
+      const offlineOrders = offlineBucket ? Number(offlineBucket.orders || 0) : null;
+      return {
+        key,
+        label,
+        from,
+        to,
+        nextStart,
+        partial,
+        partialReason,
+        rangeLabel,
+        revenue: onlineRevenue,
+        orders: onlineOrders,
+        cancelled: Number(byKey.get(key)?.cancelled || 0),
+        offlineRevenue,
+        offlineOrders,
+        totalRevenue: offlineAvailable ? round2(onlineRevenue + offlineRevenue) : onlineRevenue,
+        totalOrders: offlineAvailable ? onlineOrders + offlineOrders : onlineOrders,
+      };
+    });
+    const sum = (field) => series.reduce((total, point) => total + Number(point[field] || 0), 0);
+    const onlineRevenueTotal = round2(sum("revenue"));
+    const onlineOrdersTotal = sum("orders");
+    const offlineRevenueTotal = offlineAvailable ? round2(sum("offlineRevenue")) : null;
+    const offlineOrdersTotal = offlineAvailable ? sum("offlineOrders") : null;
+    return res.json({
+      range,
+      timeZone: TIMEZONE,
+      offlineAvailable,
+      periodMeta: {
+        openingDate,
+        openingDateSource,
+        earliestTransactionDate: bounds?.earliest || null,
+        latestTransactionDate: bounds?.latest || null,
+      },
+      series,
+      totals: {
+        revenue: onlineRevenueTotal,
+        orders: onlineOrdersTotal,
+        cancelled: sum("cancelled"),
+        offlineRevenue: offlineRevenueTotal,
+        offlineOrders: offlineOrdersTotal,
+        totalRevenue: offlineAvailable ? round2(onlineRevenueTotal + offlineRevenueTotal) : onlineRevenueTotal,
+        totalOrders: offlineAvailable ? onlineOrdersTotal + offlineOrdersTotal : onlineOrdersTotal,
+      },
+    });
+  }
+
   const list = buckets(range);
   const since = range === "monthly" ? `${list[0].key}-01` : range === "yearly" ? `${list[0].key}-01-01` : list[0].key;
   const endKey = nextBucketKey(range, list[list.length - 1].key);

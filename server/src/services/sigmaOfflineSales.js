@@ -288,6 +288,19 @@ const SERIES_KEYS = Object.freeze({
   year: "CAST(YEAR(Date) AS varchar(4))",
 });
 
+/** Earliest and latest Sigma Sales/Bill calendar dates (read-only, zero PII). */
+export async function offlineDateBounds({ query = readQuery } = {}) {
+  const [row = {}] = await query(`
+    SELECT MIN(CAST(Date AS date)) AS earliest,
+           MAX(CAST(Date AS date)) AS latest
+    FROM dbo.Trans_Inventory_Finance
+    WHERE FormName = N'Sales' AND Type = N'Bill'`);
+  return {
+    earliest: row.earliest ? sqlDateIso(row.earliest) : null,
+    latest: row.latest ? sqlDateIso(row.latest) : null,
+  };
+}
+
 /** Offline revenue/bills per bucket for half-open [since, until). `unit`: day | week (Monday start) | month | year. */
 export async function offlineSeries(unit, since, { query = readQuery, until } = {}) {
   const keyExpr = SERIES_KEYS[unit];
