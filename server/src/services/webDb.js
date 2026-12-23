@@ -157,19 +157,32 @@ const PRODUCT_COLUMNS = `ProductId, WebsiteId, Sku, SigmaProductId, WebsiteCateg
   Brand, Description, Fabric, Fit, Colour, Badge, Price, Mrp, Currency, PriceConfirmed, Status, WebsiteVisible, Featured, NewArrival,
   FeaturedOnRail, RailOrder, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy`;
 
-/** Full products (with colours, photos, sizes, details, 3D model) in the document shape the admin and website use. */
+async function qBatch(runner, text, params = {}) {
+  const result = await bind(new sql.Request(runner), params).query(text);
+  return result.recordsets || [];
+}
+
+/** Short-lived in-memory cache for read-only listProducts queries; cleared immediately on every write. */
+const LIST_CACHE_TTL_MS = 10_000;
+const listCache = new Map();
+function clearListCache() {
+  listCache.clear();
+}
+
+/** Full products (with colours, photos, sizes, details, 3D model) loaded in ONE multi-result-set SQL round-trip. */
 async function loadFull(runner, rows) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.ProductId).join(",");
   const idList = { ids: [sql.VarChar(sql.MAX), ids] };
   const inIds = "ProductId IN (SELECT CAST(value AS int) FROM STRING_SPLIT(@ids, ','))";
-  const [colours, images, sizes, details, models] = [
-    await q(runner, `SELECT ColourId, ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder FROM dbo.ProductColours WHERE ${inIds} ORDER BY ProductId, SortOrder, ColourId`, idList),
-    await q(runner, `SELECT ImageId, ProductId, ColourId, ImageRole, Src, Label, IsCutout, SortOrder FROM dbo.ProductImages WHERE ${inIds} ORDER BY ProductId, SortOrder, ImageId`, idList),
-    await q(runner, `SELECT ProductId, Size, SortOrder FROM dbo.ProductSizes WHERE ${inIds} ORDER BY ProductId, SortOrder`, idList),
-    await q(runner, `SELECT ProductId, Label, Value, SortOrder FROM dbo.ProductDetails WHERE ${inIds} ORDER BY ProductId, SortOrder, DetailId`, idList),
-    await q(runner, `SELECT ProductId, GlbUrl, ModelKind, Validated, UpdatedAt FROM dbo.ProductModels3D WHERE ${inIds}`, idList),
-  ];
+  const recordsets = await qBatch(runner, `
+    SELECT ColourId, ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder FROM dbo.ProductColours WHERE ${inIds} ORDER BY ProductId, SortOrder, ColourId;
+    SELECT ImageId, ProductId, ColourId, ImageRole, Src, Label, IsCutout, SortOrder FROM dbo.ProductImages WHERE ${inIds} ORDER BY ProductId, SortOrder, ImageId;
+    SELECT ProductId, Size, SortOrder FROM dbo.ProductSizes WHERE ${inIds} ORDER BY ProductId, SortOrder;
+    SELECT ProductId, Label, Value, SortOrder FROM dbo.ProductDetails WHERE ${inIds} ORDER BY ProductId, SortOrder, DetailId;
+    SELECT ProductId, GlbUrl, ModelKind, Validated, UpdatedAt FROM dbo.ProductModels3D WHERE ${inIds};
+  `, idList);
+  const [colours = [], images = [], sizes = [], details = [], models = []] = recordsets;
   const by = (list) => list.reduce((m, r) => m.set(r.ProductId, [...(m.get(r.ProductId) || []), r]), new Map());
   const cMap = by(colours), iMap = by(images), sMap = by(sizes), dMap = by(details);
   const mMap = new Map(models.map((m) => [m.ProductId, m]));
@@ -238,11 +251,16 @@ export async function getProduct(id, runner = null) {
   return (await loadFull(db, rows))[0] || null;
 }
 
-/** Admin list. visible: "any" | "visible" | "hidden". */
+/** Admin list. visible: "any" | "visible" | "hidden". Cached for 10s, cleared immediately on writes. */
 export async function listProducts({ visible = "any", category = "", search = "", limit = 200 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const cacheKey = `${visible}|${category}|${search}|${safeLimit}`;
+  const hit = listCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < LIST_CACHE_TTL_MS) return hit.data;
+
   const pool = await getWebPool();
   const where = ["1 = 1"];
-  const params = { limit: [sql.Int, Math.min(Math.max(Number(limit) || 200, 1), 500)] };
+  const params = { limit: [sql.Int, safeLimit] };
   if (visible === "visible") where.push("WebsiteVisible = 1");
   if (visible === "hidden") where.push("WebsiteVisible = 0");
   if (category) { where.push("WebsiteCategory = @category"); params.category = [sql.VarChar(20), S(category, 20)]; }
@@ -251,7 +269,9 @@ export async function listProducts({ visible = "any", category = "", search = ""
     params.search = [sql.NVarChar(200), `%${S(search, 100).replace(/[\\%_[]/g, (c) => `\\${c}`)}%`];
   }
   const rows = await q(pool, `SELECT TOP (@limit) ${PRODUCT_COLUMNS} FROM dbo.Products WHERE ${where.join(" AND ")} ORDER BY DisplayName, Name, ProductId`, params);
-  return loadFull(pool, rows);
+  const data = await loadFull(pool, rows);
+  listCache.set(cacheKey, { data, at: Date.now() });
+  return data;
 }
 
 /** Everything the public website may show: visible, categorised, linked to Sigma. */
@@ -389,6 +409,7 @@ export async function createProduct({ sigmaId, body, by }) {
       await log(tx, row.ProductId, "create", by, { sigmaId, sku, name, visible });
       return row.ProductId;
     });
+    clearListCache();
     return getProduct(pid);
   } catch (error) {
     if (isUniqueViolation(error)) throw conflict(`Sigma product "${sigmaId}" or SKU ${sku} is already used by another website product.`);
@@ -460,6 +481,7 @@ export async function updateProduct({ id, body, by }) {
       const action = "websiteVisible" in body && visible !== current.websiteVisible ? (visible ? "publish" : "unpublish") : "update";
       await log(tx, pid, action, by, { fields: Object.keys(body) });
     });
+    clearListCache();
   } catch (error) {
     if (isUniqueViolation(error)) throw conflict("That SKU is already used by another product.", { sku: "Already used." });
     throw error;
@@ -476,6 +498,7 @@ export async function setModel3d({ id, model, by }) {
     await q(tx, "UPDATE dbo.Products SET UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @by WHERE ProductId = @pid", { pid: [sql.Int, current._id], by: [sql.NVarChar(80), who(by)] });
     await log(tx, current._id, "update", by, { model3d: model ? model.glbUrl : null });
   });
+  clearListCache();
   return getProduct(current._id);
 }
 
@@ -492,6 +515,7 @@ export async function deleteProduct({ id, by }) {
     await q(tx, "DELETE dbo.Products WHERE ProductId = @pid", P);
     await log(tx, current._id, "delete", by, { snapshot: current });
   });
+  clearListCache();
   return current;
 }
 

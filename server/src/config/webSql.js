@@ -35,7 +35,7 @@ export function webSqlConnectionConfig() {
       instanceName: webSqlEnv.port ? undefined : webSqlEnv.instanceName,
       appName: "AD STYLE admin (website products)",
     },
-    pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
+    pool: { max: 8, min: 1, idleTimeoutMillis: 180_000 },
     connectionTimeout: 15_000,
     requestTimeout: 30_000,
   };

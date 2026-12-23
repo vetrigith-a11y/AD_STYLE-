@@ -89,33 +89,28 @@ router.get("/products", validate(productsQuery.extend({
     result.suggestions = await sigma.suggestBatches(rest.search);
     result.printedCodesReadable = await sigma.canReadBatchTable();
   }
-  const otherCodes = await safeCodes(() => codesForSigmaIds(result.items.map((p) => p.id)), new Map());
-  // Sizes in stock per product, from its Sigma batches (one batch = one size/colour).
-  const sizes = await sigma.sizesInStockByIds(result.items.map((p) => p.id));
-  // Searched by batch number: the exact size, colour and stock of that batch.
-  const matched = await sigma.batchesByNos(result.items.map((p) => p.matchedBatch).filter(Boolean));
+  // Fetch otherCodes, sizes, matched batches, and SQL website links in parallel (saves 3+ Tailscale round-trips!)
+  const productIds = result.items.map((p) => p.id);
+  const matchedBatchNos = result.items.map((p) => p.matchedBatch).filter(Boolean);
+  let webDbDown = false;
+  const [otherCodes, sizes, matched, webProducts] = await Promise.all([
+    safeCodes(() => codesForSigmaIds(productIds), new Map()),
+    sigma.sizesInStockByIds(productIds),
+    sigma.batchesByNos(matchedBatchNos),
+    productsBySigmaIds(productIds).catch((error) => {
+      if (!isWebDbUnavailable(error)) throw error;
+      webDbDown = true;
+      return new Map();
+    }),
+  ]);
   result.items = result.items.map((p) => {
     const b = p.matchedBatch ? matched.get(p.matchedBatch) : null;
+    const wp = webProducts.get(p.id);
     return {
       ...p,
       otherCodes: otherCodes.get(p.id) || [],
       sizesInStock: sizes.get(p.id) || [],
       matchedBatchInfo: b && b.productId === p.id ? { batchNo: b.batchNo, size: b.size, colour: b.colour, stock: b.stock } : null,
-    };
-  });
-  // React website products live in SQL Server (AD_STYLE_WEBSITE); one website product per Sigma ID.
-  let webProducts = new Map();
-  let webDbDown = false;
-  try {
-    webProducts = await productsBySigmaIds(result.items.map((p) => p.id));
-  } catch (error) {
-    if (!isWebDbUnavailable(error)) throw error;
-    webDbDown = true;
-  }
-  result.items = result.items.map((p) => {
-    const wp = webProducts.get(p.id);
-    return {
-      ...p,
       reactWebsite: wp ? {
         linked: true,
         websiteProductId: wp.productId,
@@ -138,37 +133,47 @@ router.post("/listings/bulk", can("catalog:write"), businessDataUnavailable);
 router.get("/products/:id", sigmaRoute(async (req, res) => {
   const id = req.params.id;
   if (!id || id.length > 16) throw notFound("Sigma product");
-  const detail = await sigma.getProduct(id);
-  if (!detail) throw notFound("Sigma product");
-  let otherCodes = [];
+  // Run Sigma detail, batches, SQL other codes, SQL website link, and threshold in parallel!
   let otherCodesError = null;
-  try {
-    otherCodes = (await codesForSigmaIds([id])).get(id) || [];
-  } catch (error) {
-    if (!isWebDbUnavailable(error) && !isMissingCodesTable(error)) throw error;
-    otherCodesError = codesProblem(error);
-  }
-  const batches = await sigma.getBatches(id);
-  let websiteLink = null;
   let websiteLinkStatus = "not_added";
-  try {
-    const wp = (await productsBySigmaIds([id])).get(id);
-    if (wp) {
-      websiteLink = {
-        websiteProductId: wp.productId,
-        name: wp.name,
-        sku: wp.sku,
-        websiteVisible: Boolean(wp.visible),
-        status: wp.visible ? "published" : "draft",
-        websiteCategory: wp.category || "",
-      };
-      websiteLinkStatus = websiteLink.status;
-    }
-  } catch (error) {
-    if (!isWebDbUnavailable(error)) throw error;
-    websiteLinkStatus = "unknown";
+  const [detail, batches, otherCodes, webMap, thr] = await Promise.all([
+    sigma.getProduct(id),
+    sigma.getBatches(id),
+    codesForSigmaIds([id]).catch((error) => {
+      if (!isWebDbUnavailable(error) && !isMissingCodesTable(error)) throw error;
+      otherCodesError = codesProblem(error);
+      return new Map();
+    }),
+    productsBySigmaIds([id]).catch((error) => {
+      if (!isWebDbUnavailable(error)) throw error;
+      websiteLinkStatus = "unknown";
+      return new Map();
+    }),
+    threshold(),
+  ]);
+  if (!detail) throw notFound("Sigma product");
+  const wp = webMap.get(id);
+  let websiteLink = null;
+  if (wp) {
+    websiteLink = {
+      websiteProductId: wp.productId,
+      name: wp.name,
+      sku: wp.sku,
+      websiteVisible: Boolean(wp.visible),
+      status: wp.visible ? "published" : "draft",
+      websiteCategory: wp.category || "",
+    };
+    websiteLinkStatus = websiteLink.status;
   }
-  res.json({ ...detail, batches, otherCodes, otherCodesError, websiteLink, websiteLinkStatus, threshold: await threshold() });
+  res.json({
+    ...detail,
+    batches,
+    otherCodes: otherCodes.get(id) || [],
+    otherCodesError,
+    websiteLink,
+    websiteLinkStatus,
+    threshold: thr,
+  });
 }));
 
 /* ---------- other codes (saved in AD_STYLE_WEBSITE; Sigma is never changed) ---------- */

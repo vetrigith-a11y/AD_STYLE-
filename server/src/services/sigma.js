@@ -43,9 +43,14 @@ export async function health() {
   return { status: "connected", version: row.version, database: row.db, login: row.login };
 }
 
+let categoriesCache = { data: null, at: 0 };
+const CATEGORIES_TTL_MS = 60_000;
 export async function listCategories() {
+  if (categoriesCache.data && Date.now() - categoriesCache.at < CATEGORIES_TTL_MS) return categoriesCache.data;
   const rows = await readQuery(`SELECT Category, COUNT(*) AS products FROM dbo.Master_Inventory_Product GROUP BY Category ORDER BY products DESC`);
-  return rows.map((r) => ({ category: r.Category ?? "", products: r.products }));
+  const data = rows.map((r) => ({ category: r.Category ?? "", products: r.products }));
+  categoriesCache = { data, at: Date.now() };
+  return data;
 }
 
 const SORTS = {
@@ -148,34 +153,40 @@ export function buildPriceReference(rateRow, lastSaleRow) {
 /** One product by EXACT id (byte-for-byte), with ledger balance, recent stock movements, and tentative price reference. */
 export async function getProduct(id) {
   const params = { id: { type: ID_TYPE, value: id } };
-  const [row] = await readQuery(`
-    SELECT ${PRODUCT_COLUMNS}
-    FROM dbo.Master_Inventory_Product p
-    WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params);
+  const [productRows, ledgerRows, movements, rateRows, lastSaleRows] = await Promise.all([
+    readQuery(`
+      SELECT ${PRODUCT_COLUMNS}
+      FROM dbo.Master_Inventory_Product p
+      WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params),
+    readQuery(`
+      SELECT COUNT(*) AS lines,
+             SUM(CAST(ISNULL(InputQty, 0) AS decimal(19,3))) AS inQty,
+             SUM(CAST(ISNULL(OutputQty, 0) AS decimal(19,3))) AS outQty
+      FROM dbo.Trans_Inventory_SOM WHERE ProductName = @id`, params),
+    readQuery(`
+      SELECT TOP (50) s.AID, s.Date, s.FormName, s.Type, s.VNO, s.Qty, s.InputQty, s.OutputQty, s.BatchNo,
+             s.Comments6 AS Size, s.Comments5 AS Colour
+      FROM dbo.Trans_Inventory_SOM s
+      WHERE s.ProductName = @id
+      ORDER BY s.Date DESC, s.AID DESC`, params),
+    // Tentative selling prices ONLY — purchase cost (OtherInfo4) is NEVER selected or exposed.
+    readQuery(`
+      SELECT TRY_CAST(p.OtherInfo3 AS decimal(12,2)) AS mrp,
+             TRY_CAST(p.OtherInfo5 AS decimal(12,2)) AS rate
+      FROM dbo.Master_Inventory_Product p
+      WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params),
+    readQuery(`
+      SELECT TOP (1) s.Date, s.VNO, s.InclusivePrice, s.MRP
+      FROM dbo.Trans_Inventory_SOM s
+      WHERE s.ProductName = @id AND s.FormName = N'Sales' AND s.Type = N'Bill'
+        AND s.OutputQty > 0 AND s.InclusivePrice > 0
+      ORDER BY s.Date DESC, s.AID DESC`, params),
+  ]);
+  const row = productRows[0];
   if (!row) return null;
-  const [ledger] = await readQuery(`
-    SELECT COUNT(*) AS lines,
-           SUM(CAST(ISNULL(InputQty, 0) AS decimal(19,3))) AS inQty,
-           SUM(CAST(ISNULL(OutputQty, 0) AS decimal(19,3))) AS outQty
-    FROM dbo.Trans_Inventory_SOM WHERE ProductName = @id`, params);
-  const movements = await readQuery(`
-    SELECT TOP (50) s.AID, s.Date, s.FormName, s.Type, s.VNO, s.Qty, s.InputQty, s.OutputQty, s.BatchNo,
-           s.Comments6 AS Size, s.Comments5 AS Colour
-    FROM dbo.Trans_Inventory_SOM s
-    WHERE s.ProductName = @id
-    ORDER BY s.Date DESC, s.AID DESC`, params);
-  // Tentative selling prices ONLY — purchase cost (OtherInfo4) is NEVER selected or exposed.
-  const [rate] = await readQuery(`
-    SELECT TRY_CAST(p.OtherInfo3 AS decimal(12,2)) AS mrp,
-           TRY_CAST(p.OtherInfo5 AS decimal(12,2)) AS rate
-    FROM dbo.Master_Inventory_Product p
-    WHERE p.ID = @id AND CAST(p.ID AS varbinary(64)) = CAST(@id AS varbinary(64))`, params);
-  const [lastSale] = await readQuery(`
-    SELECT TOP (1) s.Date, s.VNO, s.InclusivePrice, s.MRP
-    FROM dbo.Trans_Inventory_SOM s
-    WHERE s.ProductName = @id AND s.FormName = N'Sales' AND s.Type = N'Bill'
-      AND s.OutputQty > 0 AND s.InclusivePrice > 0
-    ORDER BY s.Date DESC, s.AID DESC`, params);
+  const ledger = ledgerRows[0];
+  const rate = rateRows[0];
+  const lastSale = lastSaleRows[0];
   const inQty = Number(ledger?.inQty ?? 0);
   const outQty = Number(ledger?.outQty ?? 0);
   return {
@@ -205,7 +216,12 @@ export async function getProduct(id) {
 }
 
 /** Stock overview, plus a live re-check that Stock still equals the ledger balance for every product. */
+let stockSummaryCache = { key: null, data: null, at: 0 };
+const STOCK_SUMMARY_TTL_MS = 15_000;
 export async function stockSummary(threshold = 5) {
+  if (stockSummaryCache.key === threshold && stockSummaryCache.data && Date.now() - stockSummaryCache.at < STOCK_SUMMARY_TTL_MS) {
+    return stockSummaryCache.data;
+  }
   const [row] = await readQuery(`
     WITH ledger AS (
       SELECT ProductName, SUM(CAST(ISNULL(InputQty, 0) AS decimal(19,3))) - SUM(CAST(ISNULL(OutputQty, 0) AS decimal(19,3))) AS balance
@@ -219,7 +235,7 @@ export async function stockSummary(threshold = 5) {
            SUM(CASE WHEN CAST(p.Stock AS decimal(19,3)) = ISNULL(l.balance, 0) THEN 1 ELSE 0 END) AS stockMatchesLedger
     FROM dbo.Master_Inventory_Product p
     LEFT JOIN ledger l ON l.ProductName = p.ID`, { threshold: { type: sql.Int, value: threshold } });
-  return {
+  const result = {
     threshold,
     products: row.products,
     unitsInStock: Number(row.unitsInStock ?? 0),
@@ -234,6 +250,8 @@ export async function stockSummary(threshold = 5) {
       rule: "Master_Inventory_Product.Stock = SUM(InputQty) - SUM(OutputQty) in Trans_Inventory_SOM",
     },
   };
+  stockSummaryCache = { key: threshold, data: result, at: Date.now() };
+  return result;
 }
 
 /** Which of the given ids exist in Sigma EXACTLY (byte-for-byte). Returns a Set of matching ids. */
@@ -415,9 +433,11 @@ export function buildBatchSummary(exactRows, masterMap, batchTableReadableFlag =
 /** Every batch of one product with its size, colour and live stock (ledger balance). Sorted by colour, then size. */
 export async function getBatches(id) {
   const params = { id: { type: ID_TYPE, value: id } };
-  const rows = await readQuery(BATCH_LEDGER_SQL(`s.ProductName = @id`), params);
+  const [rows, master] = await Promise.all([
+    readQuery(BATCH_LEDGER_SQL(`s.ProductName = @id`), params),
+    batchMasterRows([id]),
+  ]);
   const exact = rows.filter((r) => r.ProductName === id);
-  const master = await batchMasterRows([id]);
   const readable = master.size > 0 || (await canReadBatchTable());
   return buildBatchSummary(exact, master, readable);
 }

@@ -36,7 +36,7 @@ export function sqlConnectionConfig() {
       appName: "AD STYLE admin (read-only)",
       readOnlyIntent: true,
     },
-    pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
+    pool: { max: 8, min: 1, idleTimeoutMillis: 180_000 },
     connectionTimeout: 15_000,
     requestTimeout: 60_000,
   };
