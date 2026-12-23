@@ -1,6 +1,6 @@
 import { AlertTriangle, Boxes, CalendarCheck, CalendarDays, CalendarRange, Clock, Globe, PackageX, Store } from "lucide-react";
 import { ErrorState, GlassCard } from "../components/ui/primitives.jsx";
-import { BestSellers, CombinedRecentOrders, StockAlerts } from "../components/sigmaWidgets.jsx";
+import { BestSellers, CombinedRecentOrders, MonthlyBreakdown, StockAlerts } from "../components/sigmaWidgets.jsx";
 import { SalesCharts, StatCard, StatCardSkeleton } from "../components/widgets.jsx";
 import { LIVE_REFRESH_MS, useApi } from "../lib/hooks.js";
 import { money, num } from "../lib/format.js";
@@ -51,6 +51,8 @@ export default function Dashboard() {
       )}
 
       <SalesCharts layout="dashboard" />
+
+      <MonthlyBreakdown delay={0.08} />
 
       <div className="grid gap-5 2xl:grid-cols-3">
         <div className="min-w-0 2xl:col-span-2"><CombinedRecentOrders data={data} error={error} reload={reload} delay={0.1} /></div>
