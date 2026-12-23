@@ -119,7 +119,7 @@ export function buckets(range, now = new Date()) {
       result.push({ key: iso(date), label: `${date.getUTCDate()} ${monthShort(date)}` });
     } else if (range === "monthly") {
       date = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - index, 1));
-      result.push({ key: iso(date).slice(0, 7), label: `${monthShort(date)} ${String(date.getUTCFullYear()).slice(2)}` });
+      result.push({ key: iso(date).slice(0, 7), label: `${monthShort(date)} ${date.getUTCFullYear()}` });
     } else {
       date = new Date(Date.UTC(today.getUTCFullYear() - index, 0, 1));
       result.push({ key: String(date.getUTCFullYear()), label: String(date.getUTCFullYear()) });
@@ -165,7 +165,7 @@ export function monthlyBusinessPeriods({ openingDate, latestDate, todayKey }) {
       ? endLimit
       : iso(new Date(new Date(`${nextStart}T00:00:00.000Z`).getTime() - DAY));
     const d = new Date(`${monthKey}-01T00:00:00.000Z`);
-    const baseLabel = `${monthShort(d)} ${String(d.getUTCFullYear()).slice(2)}`;
+    const baseLabel = `${monthShort(d)} ${d.getUTCFullYear()}`;
     const rangeLabel = `${fmtRangeDay(cursorStart)} → ${isFinal ? fmtRangeDay(displayEnd) : fmtRangeDay(nextStart)}`;
     periods.push({
       key: monthKey,

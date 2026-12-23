@@ -379,6 +379,7 @@ describe("Sigma offline historical sales service", () => {
     });
     assert.equal(periods.length, 8);
     assert.equal(periods[0].key, "2026-05");
+    assert.equal(periods[0].label, "May 2026");
     assert.equal(periods[0].from, "2026-05-22");
     assert.equal(periods[0].to, "2026-05-31");
     assert.equal(periods[0].nextStart, "2026-06-01");
