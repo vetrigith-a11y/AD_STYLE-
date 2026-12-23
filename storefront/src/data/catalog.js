@@ -70,18 +70,51 @@ export function storeFrom(c){
   return S;
 }
 
-/* Loads the published products into STORE/ITEMS. If the API cannot be reached the shop sections
-   stay empty (no made-up products are shown) and the reason is logged in the browser console. */
-export function loadCatalog(){
-  var ctl=window.AbortController?new AbortController():null,tm=setTimeout(function(){ctl&&ctl.abort()},15000);
-  return fetch(API_BASE+'/api/public/website/products',{headers:{Accept:'application/json'},cache:'no-store',signal:ctl&&ctl.signal})
+/* Loads the published products into STORE/ITEMS.
+   Honors Vercel Edge / HTTP cache (max-age=30, stale-while-revalidate=300) so repeat & fresh
+   visits load fast instead of forcing a slow origin round trip via cache:'no-store'.
+   Retries once on transient timeout/5xx and falls back to the last cached snapshot if offline. */
+var CATALOG_CACHE_KEY='adsCatalogCacheV1';
+var CATALOG_CACHE_MAX_AGE_MS=6*60*60*1000;
+function readCatalogCache(){
+  try{
+    var raw=JSON.parse(localStorage.getItem(CATALOG_CACHE_KEY)||'null');
+    if(!raw||!raw.data||!raw.ts||(Date.now()-raw.ts)>CATALOG_CACHE_MAX_AGE_MS)return null;
+    return raw.data;
+  }catch(e){return null}
+}
+function writeCatalogCache(c){
+  try{if(c&&Array.isArray(c.products)&&c.products.length)localStorage.setItem(CATALOG_CACHE_KEY,JSON.stringify({ts:Date.now(),data:c}))}catch(e){}
+}
+function fetchCatalogOnce(timeoutMs){
+  var ctl=window.AbortController?new AbortController():null,tm=setTimeout(function(){ctl&&ctl.abort()},timeoutMs);
+  return fetch(API_BASE+'/api/public/website/products',{headers:{Accept:'application/json'},cache:'default',signal:ctl&&ctl.signal})
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})
+    .finally(function(){clearTimeout(tm)});
+}
+export function loadCatalog(){
+  return fetchCatalogOnce(12000)
+    .catch(function(){return fetchCatalogOnce(15000)})
     .then(function(c){
       WA_NUM=waNumber(c&&c.store&&c.store.whatsapp);
       setProducts(storeFrom(c));
+      writeCatalogCache(c);
       catalogAvailable=Boolean(c);
       return c;
     })
-    .catch(function(e){console.warn('[catalog] Could not load products from '+API_BASE+': '+(e&&e.message||e));setProducts({});toast('The product catalogue is temporarily unavailable. Please try again later.');return null})
-    .finally(function(){clearTimeout(tm);catalogReady=true;window.dispatchEvent(new CustomEvent('catalog:ready'))});
+    .catch(function(e){
+      console.warn('[catalog] Could not load products from '+API_BASE+': '+(e&&e.message||e));
+      var cached=readCatalogCache();
+      if(cached){
+        WA_NUM=waNumber(cached&&cached.store&&cached.store.whatsapp);
+        setProducts(storeFrom(cached));
+        catalogAvailable=true;
+        toast('Showing recently saved catalogue while live stock reconnects.');
+        return cached;
+      }
+      setProducts({});
+      toast('The product catalogue is temporarily unavailable. Please try again later.');
+      return null;
+    })
+    .finally(function(){catalogReady=true;window.dispatchEvent(new CustomEvent('catalog:ready'))});
 }

@@ -6,9 +6,10 @@ import { STORE } from '../data/store.js';
 var navLinks=[],NAVT=null,tick=false;
 function navMeasure(){var y=window.scrollY;NAVT.tops=navLinks.map(function(n){return n.el.getBoundingClientRect().top+y});NAVT.heroBottom=$('hero').getBoundingClientRect().bottom+y}
 export function onScroll(){
-  if(tick)return;tick=true;
+  if(tick||!NAVT)return;tick=true;
   requestAnimationFrame(function(){
     tick=false;
+    if(!NAVT)return;
     var vh=window.innerHeight,y=window.scrollY;
     if(!NAVT.tops)navMeasure();
     if(y<NAVT.heroBottom+vh&&heroState.read)heroState.read();
@@ -18,17 +19,27 @@ export function onScroll(){
     if(act!==NAVT.act){NAVT.act=act;navLinks.forEach(function(n,k){n.a.setAttribute('aria-current',String(k===act&&n.a.dataset.go!=='hero'))})}
   });
 }
-export function initNav(){
-/* A category with no published products: hide its section and its menu link. */
-['shirts','tshirts','pants','jeans','shoes'].forEach(function(k){if(!STORE[k].length){var el=$('sec-'+k);if(el)el.hidden=true}});
-/* Point hero "Shop the collection" CTA to the first visible category when Shirts is hidden. */
-var firstCat=['shirts','tshirts','pants','jeans','shoes'].find(function(k){return STORE[k].length});
-if(firstCat){
-  var heroShop=document.querySelector('.hero-cta [data-go="sec-shirts"]');
-  if(heroShop){heroShop.dataset.go='sec-'+firstCat;heroShop.setAttribute('href','#sec-'+firstCat)}
+export function syncNavSections(){
+  /* A category with no published products: hide its section and its menu link. */
+  ['shirts','tshirts','pants','jeans','shoes'].forEach(function(k){
+    var el=$('sec-'+k);if(el)el.hidden=!STORE[k].length;
+  });
+  /* Point hero "Shop the collection" CTA to the first visible category when Shirts is hidden. */
+  var firstCat=['shirts','tshirts','pants','jeans','shoes'].find(function(k){return STORE[k].length});
+  if(firstCat){
+    var heroShop=document.querySelector('.hero-cta [data-go^="sec-"]');
+    if(heroShop){heroShop.dataset.go='sec-'+firstCat;heroShop.setAttribute('href','#sec-'+firstCat)}
+  }
+  navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
+    .filter(function(n){var ok=!!(n.el&&!n.el.hidden);(n.a.closest('li')||n.a).hidden=!ok;return ok});
+  if(NAVT){NAVT.tops=null;NAVT.act=-2}
+  /* Make sure newly shown/hidden layout positions are re-measured right away */
+  document.querySelectorAll('.rv,.band.open').forEach(function(el){if(el.getBoundingClientRect().top<window.innerHeight)el.classList.add('in')});
+  onScroll();
 }
+export function initNav(){
 navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
-  .filter(function(n){if(n.el&&!n.el.hidden)return true;(n.a.closest('li')||n.a).hidden=true;return false});
+  .filter(function(n){return !!(n.el&&!n.el.hidden)});
 NAVT=window.__navT={tops:null,act:-2,logo:null};
 if(window.ResizeObserver)new ResizeObserver(function(){NAVT.tops=null;onScroll()}).observe(document.body);
 window.addEventListener('resize',function(){NAVT.tops=null});
