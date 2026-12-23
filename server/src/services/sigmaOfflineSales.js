@@ -288,18 +288,26 @@ const SERIES_KEYS = Object.freeze({
   year: "CAST(YEAR(Date) AS varchar(4))",
 });
 
-/** Offline revenue/bills per bucket. `unit`: day | week (Monday start) | month | year. */
-export async function offlineSeries(unit, since, { query = readQuery } = {}) {
+/** Offline revenue/bills per bucket for half-open [since, until). `unit`: day | week (Monday start) | month | year. */
+export async function offlineSeries(unit, since, { query = readQuery, until } = {}) {
   const keyExpr = SERIES_KEYS[unit];
   if (!keyExpr) throw new TypeError(`Unsupported series unit "${unit}".`);
   assertYmd(since, "Since date");
+  const params = { since: { type: sql.Date, value: since } };
+  let upperFilter = "";
+  if (until !== undefined) {
+    assertYmd(until, "Until date");
+    if (since >= until) throw new TypeError("Since date must be before until date.");
+    params.until = { type: sql.Date, value: until };
+    upperFilter = " AND Date < @until";
+  }
   const rows = await query(`
     SELECT ${keyExpr} AS bucket,
            COUNT(*) AS bills,
            SUM(CAST(NetInvoiceAmount AS decimal(19,2))) AS net
     FROM dbo.Trans_Inventory_Finance
-    WHERE FormName = N'Sales' AND Type = N'Bill' AND Date >= @since
-    GROUP BY ${keyExpr}`, { since: { type: sql.Date, value: since } });
+    WHERE FormName = N'Sales' AND Type = N'Bill' AND Date >= @since${upperFilter}
+    GROUP BY ${keyExpr}`, params);
   return Object.fromEntries(rows.map((r) => [r.bucket, { revenue: round2(r.net), orders: n(r.bills) }]));
 }
 

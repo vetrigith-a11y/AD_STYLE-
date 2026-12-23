@@ -2679,7 +2679,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       }));
     },
 
-    async salesDailyReport({ from, to, timeZone = "Asia/Kolkata" } = {}) {
+    async salesDailyReport({ from, to, toExclusive, timeZone = "Asia/Kolkata" } = {}) {
       const windowsTimeZone = SQL_TIME_ZONES.get(timeZone);
       if (!windowsTimeZone) {
         throw new TypeError(`The SQL sales report does not support the configured time zone "${timeZone}".`);
@@ -2690,7 +2690,10 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         filters.push("o.CreatedAt >= @fromDate");
         params.fromDate = [driver.DateTime2(3), requireValidDate(from, "Report start")];
       }
-      if (to) {
+      if (toExclusive) {
+        filters.push("o.CreatedAt < @toExclusive");
+        params.toExclusive = [driver.DateTime2(3), requireValidDate(toExclusive, "Report exclusive end")];
+      } else if (to) {
         filters.push("o.CreatedAt <= @toDate");
         params.toDate = [driver.DateTime2(3), requireValidDate(to, "Report end")];
       }

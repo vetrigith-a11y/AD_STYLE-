@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { assertReadOnlySql } from "../server/src/services/sqlServer.js";
 import {
+  buckets as dashboardBuckets,
+  nextBucketKey as dashboardNextBucketKey,
+  zonedMidnight as dashboardZonedMidnight,
+} from "../server/src/routes/dashboard.js";
+import {
   OFFLINE_REVENUE_FIELD,
   STORE_TIMEZONE,
   addDays,
@@ -198,31 +203,42 @@ describe("Sigma offline historical sales service", () => {
     assert.equal(calls.length, 0);
   });
 
-  it("uses exact last calendar day for sigmaWidgets monthRanges and excludes Dec 1 from November 2026", async () => {
+  it("uses exact Asia/Kolkata calendar-month boundaries for sigmaWidgets monthRanges and excludes Dec 1 from November 2026", async () => {
     const widgetSource = await readFile(
       new URL("../client/src/components/sigmaWidgets.jsx", import.meta.url),
       "utf8",
     );
-    const match = widgetSource.match(/export function monthRanges\(now = new Date\(\)\) \{[\s\S]*?\r?\n\}/);
-    assert.ok(match, "monthRanges(now = new Date()) must exist in sigmaWidgets.jsx");
-    const monthRanges = new Function(`return (${match[0].replace(/^export /, "")});`)();
+    const tzConst = widgetSource.match(/const STORE_TIMEZONE = "Asia\/Kolkata";/);
+    const match = widgetSource.match(/export function monthRanges\(now = new Date\(\), timeZone = STORE_TIMEZONE\) \{[\s\S]*?\r?\n\}/);
+    assert.ok(tzConst && match, "monthRanges anchored to STORE_TIMEZONE must exist in sigmaWidgets.jsx");
+    const monthRanges = new Function(`${tzConst[0]}\nreturn (${match[0].replace(/^export /, "")});`)();
 
-    const dec22 = monthRanges(new Date(2026, 11, 22));
+    const dec22 = monthRanges(new Date("2026-12-22T12:00:00.000Z"));
     assert.equal(dec22.last.from, "2026-11-01");
     assert.equal(dec22.last.to, "2026-11-30");
     assert.equal(dec22.this.from, "2026-12-01");
     assert.equal(dec22.this.to, "2026-12-22");
 
-    const dec01 = monthRanges(new Date(2026, 11, 1));
-    assert.equal(dec01.last.from, "2026-11-01");
-    assert.equal(dec01.last.to, "2026-11-30");
+    // Midnight IST boundary: 2026-11-30T18:30:00Z is ALREADY 2026-12-01 00:00:00 IST.
+    const dec01MidnightIst = monthRanges(new Date("2026-11-30T18:30:00.000Z"));
+    assert.equal(dec01MidnightIst.last.from, "2026-11-01");
+    assert.equal(dec01MidnightIst.last.to, "2026-11-30");
+    assert.equal(dec01MidnightIst.this.from, "2026-12-01");
+    assert.equal(dec01MidnightIst.this.to, "2026-12-01");
 
-    const jan15 = monthRanges(new Date(2027, 0, 15));
+    // 1 ms before midnight IST: still 2026-11-30 in Asia/Kolkata.
+    const nov30EndIst = monthRanges(new Date("2026-11-30T18:29:59.999Z"));
+    assert.equal(nov30EndIst.this.from, "2026-11-01");
+    assert.equal(nov30EndIst.this.to, "2026-11-30");
+    assert.equal(nov30EndIst.last.from, "2026-10-01");
+    assert.equal(nov30EndIst.last.to, "2026-10-31");
+
+    const jan15 = monthRanges(new Date("2027-01-15T12:00:00.000Z"));
     assert.equal(jan15.last.from, "2026-12-01");
     assert.equal(jan15.last.to, "2026-12-31");
 
-    assert.equal(monthRanges(new Date(2027, 2, 10)).last.to, "2027-02-28");
-    assert.equal(monthRanges(new Date(2028, 2, 10)).last.to, "2028-02-29");
+    assert.equal(monthRanges(new Date("2027-03-10T12:00:00.000Z")).last.to, "2027-02-28");
+    assert.equal(monthRanges(new Date("2028-03-10T12:00:00.000Z")).last.to, "2028-02-29");
 
     // Passing November 2026 range to offline sales queries yields strict [2026-11-01, 2026-12-01).
     const { query, calls } = createSpyQuery(() => []);
@@ -234,5 +250,78 @@ describe("Sigma offline historical sales service", () => {
       assert.equal(call.params.from.value, "2026-11-01");
       assert.equal(call.params.toExclusive.value, "2026-12-01");
     }
+  });
+
+  it("enforces contiguous half-open IST monthly boundaries with zero overlap, gaps, or midnight drift", async () => {
+    // 1. Oct -> Nov, Nov -> Dec, Dec -> Jan bucket transitions
+    assert.equal(dashboardNextBucketKey("monthly", "2026-10"), "2026-11");
+    assert.equal(dashboardNextBucketKey("monthly", "2026-11"), "2026-12");
+    assert.equal(dashboardNextBucketKey("monthly", "2026-12"), "2027-01");
+    // Leap-year February 2028 and non-leap February 2027
+    assert.equal(dashboardNextBucketKey("monthly", "2028-02"), "2028-03");
+    assert.equal(dashboardZonedMidnight("2028-02").toISOString(), "2028-01-31T18:30:00.000Z");
+    assert.equal(dashboardZonedMidnight("2028-03").toISOString(), "2028-02-29T18:30:00.000Z");
+    assert.equal(dashboardZonedMidnight("2027-03").toISOString(), "2027-02-28T18:30:00.000Z");
+
+    // 2. Contiguous 12-month window ending Dec 22, 2026 IST
+    const monthBuckets = dashboardBuckets("monthly", new Date("2026-12-22T12:00:00.000Z"));
+    assert.equal(monthBuckets.length, 12);
+    assert.equal(monthBuckets[0].key, "2026-01");
+    assert.equal(monthBuckets[11].key, "2026-12");
+    for (let i = 0; i < monthBuckets.length - 1; i += 1) {
+      assert.equal(dashboardNextBucketKey("monthly", monthBuckets[i].key), monthBuckets[i + 1].key);
+      assert.equal(
+        dashboardZonedMidnight(dashboardNextBucketKey("monthly", monthBuckets[i].key)).getTime(),
+        dashboardZonedMidnight(monthBuckets[i + 1].key).getTime(),
+      );
+    }
+
+    // 3. Exact midnight Dec 1 bill classification (half-open [start, end))
+    const bills = [
+      { id: "OCT-END", createdAt: new Date("2026-10-31T18:29:59.999Z"), offlineDate: "2026-10-31", amount: 500.00 },
+      { id: "NOV-START", createdAt: new Date("2026-10-31T18:30:00.000Z"), offlineDate: "2026-11-01", amount: 1000.00 },
+      { id: "NOV-END", createdAt: new Date("2026-11-30T18:29:59.999Z"), offlineDate: "2026-11-30", amount: 250.50 },
+      { id: "DEC-MIDNIGHT", createdAt: new Date("2026-11-30T18:30:00.000Z"), offlineDate: "2026-12-01", amount: 1200.00 },
+      { id: "DEC-22", createdAt: new Date("2026-12-22T18:29:59.000Z"), offlineDate: "2026-12-22", amount: 300.25 },
+      { id: "JAN-START", createdAt: new Date("2026-12-31T18:30:00.000Z"), offlineDate: "2027-01-01", amount: 900.00 },
+    ];
+    const windowKeys = ["2026-10", "2026-11", "2026-12", "2027-01"];
+    const assigned = [];
+    for (const key of windowKeys) {
+      const start = dashboardZonedMidnight(key).getTime();
+      const end = dashboardZonedMidnight(dashboardNextBucketKey("monthly", key)).getTime();
+      for (const bill of bills) {
+        const t = bill.createdAt.getTime();
+        if (t >= start && t < end) assigned.push({ key, id: bill.id });
+      }
+    }
+    assert.deepEqual(assigned, [
+      { key: "2026-10", id: "OCT-END" },
+      { key: "2026-11", id: "NOV-START" },
+      { key: "2026-11", id: "NOV-END" },
+      { key: "2026-12", id: "DEC-MIDNIGHT" },
+      { key: "2026-12", id: "DEC-22" },
+      { key: "2027-01", id: "JAN-START" },
+    ]);
+
+    // 4. offlineSeries emits strict half-open Date >= @since AND Date < @until
+    const { query, calls } = createSpyQuery(() => [
+      { bucket: "2026-11", bills: 210, net: 278973.83 },
+      { bucket: "2026-12", bills: 96, net: 98624.03 },
+    ]);
+    const series = await offlineSeries("month", "2026-01-01", { query, until: "2027-01-01" });
+    assert.match(calls[0].text, /Date >= @since AND Date < @until/);
+    assert.equal(calls[0].params.since.value, "2026-01-01");
+    assert.equal(calls[0].params.until.value, "2027-01-01");
+    assert.deepEqual(series["2026-11"], { revenue: 278973.83, orders: 210 });
+    assert.deepEqual(series["2026-12"], { revenue: 98624.03, orders: 96 });
+    await assert.rejects(() => offlineSeries("month", "2026-12-01", { query, until: "2026-12-01" }), TypeError);
+
+    // 5. Online + Offline = Total reconciliation (keeping channels separate)
+    const onlineNov = 1500.25;
+    const offlineNov = series["2026-11"].revenue;
+    const totalNov = Math.round((onlineNov + offlineNov + Number.EPSILON) * 100) / 100;
+    assert.equal(totalNov, 280474.08);
+    assert.notEqual(onlineNov, offlineNov);
   });
 });

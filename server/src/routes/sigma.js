@@ -225,7 +225,7 @@ async function readOnlineSalesChannel(from, to) {
   try {
     const [ranges, daily] = await Promise.all([
       customerCommerceSql.salesByRanges([{ key: "range", start, end }]),
-      customerCommerceSql.salesDailyReport({ from: start, to: new Date(end.getTime() - 1), timeZone: offlineSales.STORE_TIMEZONE }),
+      customerCommerceSql.salesDailyReport({ from: start, toExclusive: end, timeZone: offlineSales.STORE_TIMEZONE }),
     ]);
     const bucket = ranges[0] || { orders: 0, cancelled: 0, revenue: 0 };
     const cancelled = Number(bucket.cancelled || 0);

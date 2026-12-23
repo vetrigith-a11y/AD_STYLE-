@@ -51,13 +51,13 @@ const RANGES = {
   yearly: 5,
 };
 
-function localToday() {
+export function localToday(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: TIMEZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(new Date());
+  }).formatToParts(now);
   const get = (type) => Number(parts.find((part) => part.type === type).value);
   return new Date(Date.UTC(get("year"), get("month") - 1, get("day")));
 }
@@ -65,7 +65,7 @@ function localToday() {
 const iso = (date) => date.toISOString().slice(0, 10);
 const monthShort = (date) => date.toLocaleString("en-IN", { month: "short", timeZone: "UTC" });
 
-function zonedMidnight(key) {
+export function zonedMidnight(key) {
   const [year, month = 1, day = 1] = key.split("-").map(Number);
   const target = Date.UTC(year, month - 1, day);
   const formatter = new Intl.DateTimeFormat("en-US", {
@@ -89,7 +89,7 @@ function zonedMidnight(key) {
   return new Date(instant);
 }
 
-function nextBucketKey(range, key) {
+export function nextBucketKey(range, key) {
   if (range === "yearly") return String(Number(key) + 1);
   if (range === "monthly") {
     const [year, month] = key.split("-").map(Number);
@@ -100,8 +100,8 @@ function nextBucketKey(range, key) {
   return iso(date);
 }
 
-function buckets(range) {
-  const today = localToday();
+export function buckets(range, now = new Date()) {
+  const today = localToday(now);
   const result = [];
   for (let index = RANGES[range] - 1; index >= 0; index -= 1) {
     let date;
@@ -133,13 +133,15 @@ router.get("/sales", validate(z.object({
   const { range } = req.q;
   const list = buckets(range);
   const since = range === "monthly" ? `${list[0].key}-01` : range === "yearly" ? `${list[0].key}-01-01` : list[0].key;
+  const endKey = nextBucketKey(range, list[list.length - 1].key);
+  const until = range === "monthly" ? `${endKey}-01` : range === "yearly" ? `${endKey}-01-01` : endKey;
   const [rows, offlineByBucket] = await Promise.all([
     customerCommerceSql.salesByRanges(list.map(({ key }) => ({
       key,
       start: zonedMidnight(key),
       end: zonedMidnight(nextBucketKey(range, key)),
     }))),
-    offlineSeries(RANGE_UNITS[range], since).catch((error) => {
+    offlineSeries(RANGE_UNITS[range], since, { until }).catch((error) => {
       if (!isSigmaUnavailable(error)) throw error;
       return null;
     }),
