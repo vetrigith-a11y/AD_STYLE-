@@ -21,10 +21,16 @@ function setPageMode(shoes,push){
     highlightShoesNav();
     window.scrollTo({top:0,behavior:'auto'});
     window.dispatchEvent(new Event('resize'));
+    window.dispatchEvent(new CustomEvent('ads:enter-shoes'));
     if(!was&&NAVT)NAVT.act=-2;
     return;
   }
   if(NAVT){NAVT.tops=null;NAVT.act=-2;NAVT.logo=null}
+  requestAnimationFrame(function(){
+    window.dispatchEvent(new Event('resize'));
+    if(heroState.read)heroState.read();
+    onScroll();
+  });
   onScroll();
 }
 function navMeasure(){

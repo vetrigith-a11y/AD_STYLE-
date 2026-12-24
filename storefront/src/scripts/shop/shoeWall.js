@@ -55,8 +55,6 @@ export function initShoeWall(){
 
   var initialShoeId='';try{initialShoeId=new URLSearchParams(window.location.search).get('item')||''}catch(_){}
   var initialShoeIdx=initialShoeId?items.findIndex(function(x){return x.id===initialShoeId}):-1;
-  var introSeen=false;try{introSeen=window.sessionStorage.getItem('adsShoeIntroSeen')==='1'}catch(_){}
-  function markIntroSeen(){try{window.sessionStorage.setItem('adsShoeIntroSeen','1')}catch(_){}}
   function setShoeQuery(id){
     if(!/^\/shoes\/?$/i.test(window.location.pathname||''))return;
     try{
@@ -503,7 +501,6 @@ export function initShoeWall(){
     }
     function open(k,srcImg){
       cur=(k+n)%n;size=null;opener=document.activeElement;from=srcImg||null;
-      markIntroSeen();
       setShoeQuery(items[cur].id);
       fill();syncBag();
       pg.classList.remove('closing');pg.classList.add('on');pg.setAttribute('aria-hidden','false');pg.scrollTop=0;document.body.classList.add('lock');
@@ -621,7 +618,7 @@ export function initShoeWall(){
      the shop's own product photos. With reduced motion, no WebGL or no 3D library, the intro is skipped and the wall works as before. */
   (function storeIntro(){
     var gl=(function(){try{var c=document.createElement('canvas');return !!(window.WebGLRenderingContext&&(c.getContext('webgl2')||c.getContext('webgl')))}catch(e){return false}})();
-    if(reduce||!gl||initialShoeIdx>=0||introSeen){lightsOn();return}
+    if(reduce||!gl||initialShoeIdx>=0){lightsOn();return}
     introHold=true;sec.classList.add('intro-on');
     var si=document.createElement('div');si.className='si';si.setAttribute('aria-hidden','true');
     si.innerHTML='<canvas class="si-cv"></canvas><div class="si-poster"><span>AD STYLES</span></div>'+
@@ -635,7 +632,7 @@ export function initShoeWall(){
     var cv=si.querySelector('.si-cv'),caps=[].slice.call(si.querySelectorAll('.si-cap p')),hintEl=si.querySelector('.si-hint');
     var _nh=0;window.addEventListener('resize',function(){_nh=0});var navH=function(){return _nh||(_nh=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav'))||62)};
     function prog(){var r=run.getBoundingClientRect().height||1;return Math.max(0,Math.min(1,(navH()-sec.getBoundingClientRect().top)/r))}
-    skip.onclick=function(){markIntroSeen();var y=sec.getBoundingClientRect().top+scrollY-navH()+run.getBoundingClientRect().height+2;window.scrollTo({top:y,behavior:'smooth'})};
+    skip.onclick=function(){var y=sec.getBoundingClientRect().top+scrollY-navH()+run.getBoundingClientRect().height+2;window.scrollTo({top:y,behavior:'smooth'})};
     var T=null,R,scene,cam,W3={},ready=false,failed=false,dirty=true,lastP=-1;
 
     /* ---- small helpers ---- */
@@ -875,7 +872,7 @@ export function initShoeWall(){
       var fade=sm(.9,.985,p);si.style.opacity=(1-fade).toFixed(3);
       si.classList.toggle('done',p>=.985);skip.classList.toggle('off',p>=.88);
       sec.classList.toggle('intro-on',p<.985);
-      if(p>=.86){introHold=false;markIntroSeen();lightsOn()}
+      if(p>=.86){introHold=false;lightsOn()}
       if(p<.985&&sel>=0)close(true);
     }
     function tick(){
@@ -909,6 +906,12 @@ export function initShoeWall(){
     }
     function giveUp(){introHold=false;run.style.display='none';si.remove();skip.remove();sec.classList.remove('intro-on');lightsOn()}
     if('IntersectionObserver' in window)new IntersectionObserver(function(en){if(en[0].isIntersecting)start()},{rootMargin:'1600px 0px'}).observe(sec);else start();
+    window.addEventListener('ads:enter-shoes',function(){
+      if(document.body.classList.contains('page-shoes')){
+        lastP=-1;dirty=true;start();req();
+      }
+    });
+    if(document.body.classList.contains('page-shoes'))start();
     if(window.__adsWarm)__adsWarm(start,3,sec);
     onWindowLoad(function(){if(ready){layout();lastP=-1;req()}});
     /* re-measure the wall once its photos have loaded, so the end frame matches it exactly */
