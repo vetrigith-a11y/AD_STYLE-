@@ -5,6 +5,7 @@ export default function Navbar() {
     <header className="nav" id="nav">
       <a className="brand" href="#hero" data-go="hero" aria-label="AD STYLES, back to top"><svg viewBox="0 0 692 180" aria-hidden="true" focusable="false"><use className="hx-ad" href="#lg-full" clipPath="url(#hx-ad-clip)" /><use href="#lg-full" /></svg></a>
       <ul id="navlinks">
+        <li className="nav-pill-li" aria-hidden="true"><i className="nav-pill" id="nav-pill"></i></li>
         <li><a href="#hero" data-go="hero">Home</a></li>
         <li><a href="#sec-shirts" data-go="sec-shirts">Shirts</a></li>
         <li><a href="#sec-tshirts" data-go="sec-tshirts">T-Shirts</a></li>
@@ -22,6 +23,18 @@ export default function Navbar() {
         <button className="burger" type="button" id="burger" aria-expanded="false" aria-controls="navlinks">Menu</button>
       </div>
     </header>
+    <nav className="mdock" id="mdock" aria-label="Mobile quick navigation">
+      <div className="mdock-track" id="mdock-track">
+        <i className="mdock-pill" id="mdock-pill" aria-hidden="true"></i>
+        <a href="#hero" data-go="hero">Home</a>
+        <a href="#sec-shirts" data-go="sec-shirts">Shirts</a>
+        <a href="#sec-tshirts" data-go="sec-tshirts">Tees</a>
+        <a href="#sec-pants" data-go="sec-pants">Trousers</a>
+        <a href="#sec-jeans" data-go="sec-jeans">Jeans</a>
+        <a href="/shoes" data-go="sec-shoes">Shoes</a>
+        <a href="#st-app" data-go="st-app">3D</a>
+      </div>
+    </nav>
     </>
   )
 }
