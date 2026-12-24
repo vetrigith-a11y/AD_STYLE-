@@ -12,11 +12,11 @@
     },
     {
       "source": "/shoes",
-      "destination": "/index.html"
+      "destination": "/"
     },
     {
       "source": "/shoes/",
-      "destination": "/index.html"
+      "destination": "/"
     }
   ],
   "headers": [
