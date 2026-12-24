@@ -17,6 +17,12 @@ export default function Navbar() {
         <li className="mobile-account"><button type="button" data-account-open>Sign in / Create account</button></li>
       </ul>
       <div className="navr">
+        <button className="srchbtn" type="button" id="search-open" aria-label="Search products" title="Search (Ctrl+K)">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.8" fill="none" stroke="currentColor" strokeWidth="2.1" />
+            <path d="m19.5 19.5-3.4-3.4" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+          </svg>
+        </button>{' '}
         <button className="loginbtn" type="button" id="account-open" aria-label="Sign in or create account">Sign in</button>{' '}
         <button className="heartbtn" type="button" id="wish-open" aria-label="Saved items"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 20.6 4.6 13.4a4.9 4.9 0 0 1 0-7 5 5 0 0 1 7 0l.4.4.4-.4a5 5 0 0 1 7 0 4.9 4.9 0 0 1 0 7z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /></svg><b id="wish-n">0</b></button>{' '}
         <button className="bagbtn" type="button" id="bag-open" aria-label="Open bag">Bag <b id="bag-n">0</b></button>{' '}

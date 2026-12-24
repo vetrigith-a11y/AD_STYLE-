@@ -7,6 +7,7 @@ import ProductDetails from './components/ProductDetails.jsx'
 import BagDrawer from './components/BagDrawer.jsx'
 import Toast from './components/Toast.jsx'
 import CustomerModals from './components/CustomerModals.jsx'
+import SearchModal from './components/SearchModal.jsx'
 import { initSite } from './scripts/site.js'
 
 /* The markup is rendered once by React. The site's original scripts (3D rack, 3D Studio, shop,
@@ -26,6 +27,7 @@ export default function App() {
       <ProductDetails />
       <BagDrawer />
       <Toast />
+      <SearchModal />
       <CustomerModals />
     </>
   )
