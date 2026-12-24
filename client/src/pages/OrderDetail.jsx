@@ -294,11 +294,48 @@ export default function OrderDetail() {
           <GlassCard className="p-5 sm:p-6" delay={0.1}>
             <CardHeader icon={CreditCard} title="Payment" className="mb-4" actions={canWrite && <Button size="sm" variant="ghost" onClick={() => setModal("payment")}>Update</Button>} />
             <dl className="space-y-2 text-sm">
-              <div className="flex justify-between gap-3"><dt className="text-ink-3">Method</dt><dd className="text-ink">{PAYMENT_METHOD_LABELS[order.payment.method]}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-ink-3">Method</dt><dd className="text-ink">{PAYMENT_METHOD_LABELS[order.payment.method] || titleCase(order.payment.method)}{order.testMode ? <span className="ml-1.5 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-[#ffd27a]">TEST</span> : null}</dd></div>
               <div className="flex justify-between gap-3"><dt className="text-ink-3">Status</dt><dd><StatusBadge status={order.payment.status} /></dd></div>
-              <div className="flex justify-between gap-3"><dt className="text-ink-3">Reference</dt><dd className="truncate font-mono text-xs text-ink">{order.payment.transactionId || "—"}</dd></div>
+              {order.payment.details?.vpa && <div className="flex justify-between gap-3"><dt className="text-ink-3">UPI ID</dt><dd className="truncate font-mono text-xs text-ink">{order.payment.details.vpa}</dd></div>}
+              {order.payment.details?.bank && <div className="flex justify-between gap-3"><dt className="text-ink-3">Bank</dt><dd className="text-ink">{order.payment.details.bank}</dd></div>}
+              {order.payment.details?.wallet && <div className="flex justify-between gap-3"><dt className="text-ink-3">Wallet</dt><dd className="text-ink">{titleCase(order.payment.details.wallet)}</dd></div>}
+              {(order.payment.details?.cardNetwork || order.payment.details?.cardLast4) && (
+                <div className="flex justify-between gap-3"><dt className="text-ink-3">Card</dt><dd className="font-mono text-xs text-ink">{[order.payment.details.cardNetwork, order.payment.details.cardType, order.payment.details.cardLast4 ? `•••• ${order.payment.details.cardLast4}` : ""].filter(Boolean).join(" ")}</dd></div>
+              )}
+              <div className="flex justify-between gap-3"><dt className="text-ink-3">Payment ID</dt><dd className="truncate font-mono text-xs text-ink">{order.payment.transactionId || "—"}</dd></div>
+              {order.payment.providerOrderId && <div className="flex justify-between gap-3"><dt className="text-ink-3">Razorpay Order</dt><dd className="truncate font-mono text-xs text-ink">{order.payment.providerOrderId}</dd></div>}
+              {(order.payment.details?.upiTransactionId || order.payment.details?.rrn) && (
+                <div className="flex justify-between gap-3"><dt className="text-ink-3">UTR / RRN</dt><dd className="truncate font-mono text-xs text-ink">{order.payment.details.upiTransactionId || order.payment.details.rrn}</dd></div>
+              )}
+              {typeof order.payment.details?.fee === "number" && (
+                <div className="flex justify-between gap-3"><dt className="text-ink-3">Gateway fee</dt><dd className="text-ink tabular-nums">₹{order.payment.details.fee.toFixed(2)}{typeof order.payment.details.tax === "number" ? ` (incl. ₹${order.payment.details.tax.toFixed(2)} GST)` : ""}</dd></div>
+              )}
+              {order.payment.details?.email && order.payment.details.email !== order.customerSnapshot.email && (
+                <div className="flex justify-between gap-3"><dt className="text-ink-3">Payer email</dt><dd className="truncate text-xs text-ink">{order.payment.details.email}</dd></div>
+              )}
+              {order.payment.details?.contact && (
+                <div className="flex justify-between gap-3"><dt className="text-ink-3">Payer phone</dt><dd className="font-mono text-xs text-ink">{order.payment.details.contact}</dd></div>
+              )}
               <div className="flex justify-between gap-3"><dt className="text-ink-3">Paid at</dt><dd className="text-ink">{order.payment.paidAt ? dateTime(order.payment.paidAt) : "—"}</dd></div>
             </dl>
+            {Array.isArray(order.payment.attempts) && order.payment.attempts.length > 0 && (
+              <div className="mt-4 border-t border-white/[0.08] pt-3">
+                <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-3">Payment attempts</p>
+                <ul className="space-y-2">
+                  {order.payment.attempts.map((attempt) => (
+                    <li key={attempt.paymentTransactionId} className="rounded-xl bg-white/[0.03] px-3 py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-ink">#{attempt.attemptNo} · {titleCase(attempt.provider)}</span>
+                        <StatusBadge status={attempt.status} />
+                      </div>
+                      {attempt.providerPaymentId && <p className="mt-1 truncate font-mono text-[11px] text-ink-3">{attempt.providerPaymentId}</p>}
+                      {attempt.paymentDetails?.vpa && <p className="mt-0.5 text-[11px] text-ink-2">UPI: {attempt.paymentDetails.vpa}</p>}
+                      {attempt.failureCode && <p className="mt-0.5 text-[11px] text-[#ff9292]">Failure: {attempt.failureCode}</p>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </GlassCard>
 
           <GlassCard className="p-5 sm:p-6" delay={0.12}>

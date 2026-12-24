@@ -1,6 +1,6 @@
 import { $, esc, toast, shake, reduce, clamp } from '../core/utils.js';
 import { SECL, priceHTML, dotsHTML, sizeWord, sizeBtns, oosOf, viewsOf } from './products.js';
-import { WA_NUM } from '../../data/catalog.js';
+import { NOPHOTO, WA_NUM } from '../../data/catalog.js';
 import { wish, toggleWish } from './wishlist.js';
 import { closeBag, addToCart } from './cart.js';
 import { CARE, STORE, ITEMS } from '../../data/store.js';
@@ -32,12 +32,15 @@ export function vsync(){
   var rows='<ul>'+it.det.map(function(r){return '<li><b>'+esc(r[0])+':</b> '+esc(r[1])+'</li>'}).join('')+'</ul>';
   $('v-det').innerHTML='<details open><summary>Description</summary><p>'+esc(it.desc)+'</p></details>'+
     '<details><summary>Product details</summary>'+rows+'</details>'+
-    '<details><summary>Delivery &amp; care</summary><p>Pick up from the shop in Tennur, Trichy, or ask us to arrange delivery. Delivery time and charges are confirmed with you on WhatsApp.</p><p>'+esc(CARE[it.cat])+'</p></details>';
+    '<details><summary>Delivery &amp; care</summary><p>Pick up from the shop in Tennur, Trichy, or pay securely online via Razorpay (UPI, Cards, Net banking, Wallets) for delivery. You can also ask us on WhatsApp.</p><p>'+esc(CARE[it.cat])+'</p></details>';
 }
 export function paintGallery(){
   var it=vs.it,vv=viewsOf(it,vs.ci),v=vv[vs.view]||vv[0];
   $('vthumbs').innerHTML=vv.length>1?vv.map(function(x,i){return '<button type="button" data-vi="'+i+'" aria-pressed="'+(i===vs.view)+'" aria-label="'+esc(x.l||('Photo '+(i+1)))+'"><span class="'+(x.m==='fit'?'fit':'fill')+'"><img alt="" src="'+esc(x.f)+'" width="600" height="800" decoding="async"></span></button>'}).join(''):'';
-  var im=$('vimg');im.width=600;im.height=800;im.decoding='async';im.src=v.f;im.alt=[it.name,it.cols[vs.ci].n,v.l].filter(Boolean).join(', ');im.className=v.m==='fit'?'fit':'fill';
+  $('vthumbs').querySelectorAll('img').forEach(function(tim){tim.onerror=function(){tim.onerror=null;tim.src=NOPHOTO}});
+  var im=$('vimg');im.width=600;im.height=800;im.decoding='async';
+  im.onerror=function(){im.onerror=null;im.src=NOPHOTO;im.className='fit'};
+  im.src=v.f;im.alt=[it.name,it.cols[vs.ci].n,v.l].filter(Boolean).join(', ');im.className=v.m==='fit'?'fit':'fill';
   $('vcap').textContent=[v.l,(vs.view+1)+'/'+vv.length].filter(Boolean).join('  ·  ');
   $('vmain').dataset.n=vv.length;setZoom(1);
 }
@@ -47,6 +50,7 @@ export function paintRelated(){
     var v=viewsOf(x,0)[0];
     return '<button type="button" class="mini" data-id="'+esc(x.id)+'"><span class="mimg '+(v.m==='fit'?'fit':'fill')+'"><img alt="" src="'+esc(v.f)+'" loading="lazy"></span><b>'+esc(x.name)+'</b><span class="mp">'+priceHTML(x)+'</span></button>';
   }).join('')+'</div></div>':'';
+  $('v-rel').querySelectorAll('img').forEach(function(rim){rim.onerror=function(){rim.onerror=null;rim.src=NOPHOTO}});
 }
 export function openProduct(it,ci,quick,size){
   vs.it=it;vs.ci=ci||0;vs.view=0;vs.qty=1;vs.quick=!!quick;vs.opener=document.activeElement;

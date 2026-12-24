@@ -44,4 +44,4 @@ export const greeting = (hour = new Date().getHours()) => (hour < 12 ? "Good Mor
 
 export const titleCase = (value) => String(value || "").replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
-export const PAYMENT_METHOD_LABELS = { cod: "Cash on delivery", upi: "UPI", card: "Card", netbanking: "Net banking", wallet: "Wallet" };
+export const PAYMENT_METHOD_LABELS = { cod: "Cash on delivery", upi: "UPI", card: "Card", netbanking: "Net banking", wallet: "Wallet", razorpay: "Razorpay (Online)" };

@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { customerRequest, getCustomer, saveCustomer } from '../data/customerAuth.js';
+import { ITEMS } from '../data/store.js';
+import { catalogAvailable, catalogReady } from '../data/catalog.js';
 
 function loadGoogleScript() {
   if (document.querySelector('script[data-google-identity]')) return;
@@ -11,40 +13,97 @@ function loadGoogleScript() {
   document.head.appendChild(script);
 }
 
+function cartRows() {
+  try {
+    return JSON.parse(localStorage.getItem('adsBag2') || '[]')
+      .filter((row) => ITEMS[row.id] && ITEMS[row.id].cols[row.ci])
+      .map((row) => ({
+        productId: row.id,
+        color: ITEMS[row.id].cols[row.ci].n,
+        size: row.size,
+        quantity: row.q,
+        name: ITEMS[row.id].name,
+        price: ITEMS[row.id].price || 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function cartForStore(items) {
+  return items.flatMap((item) => {
+    const product = ITEMS[item.productId];
+    if (!product) return [];
+    const colorIndex = product.cols.findIndex((color) => color.n.toLowerCase() === item.color.toLowerCase());
+    if (colorIndex < 0) return [];
+    return [{ id: item.productId, ci: colorIndex, size: item.size, q: item.quantity }];
+  });
+}
+
+function storeCart(items) {
+  localStorage.setItem('adsBag2', JSON.stringify(cartForStore(items)));
+  window.dispatchEvent(new CustomEvent('cart:changed'));
+}
+
+function apiCart(rows) {
+  return rows.map(({ productId, color, size, quantity }) => ({ productId, color, size, quantity }));
+}
+
 export default function CustomerModals() {
   const [authOpen, setAuthOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [mode, setMode] = useState('login');
   const [customer, setCustomer] = useState(getCustomer());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [payment, setPayment] = useState(null);
+  const [checkoutConfig, setCheckoutConfig] = useState(null);
+  const [orders, setOrders] = useState([]);
   const [showPassword, setShowPassword] = useState(false);
+  const returnToCheckout = useRef(false);
+  const cartSyncQueue = useRef(Promise.resolve());
   const [form, setForm] = useState({
     name: '', email: '', password: '', confirmPassword: '',
+    phone: '', address: '', line2: '', city: '', state: '', pincode: '', notes: '',
   });
 
   useEffect(() => {
     loadGoogleScript();
     const onAuth = () => setAuthOpen(true);
+    const onCheckout = () => setCheckoutOpen(true);
     const onChanged = (event) => setCustomer(event.detail);
     document.querySelectorAll('[data-account-open], #account-open').forEach((button) => button.addEventListener('click', onAuth));
+    window.addEventListener('checkout:open', onCheckout);
     window.addEventListener('customer:changed', onChanged);
     return () => {
       document.querySelectorAll('[data-account-open], #account-open').forEach((button) => button.removeEventListener('click', onAuth));
+      window.removeEventListener('checkout:open', onCheckout);
       window.removeEventListener('customer:changed', onChanged);
     };
   }, []);
 
   useEffect(() => {
     let active = true;
-    customerRequest('/api/public/customer/auth/session')
-      .then((session) => {
-        if (!active || !session.signedIn) return;
-        setCustomer(session.customer);
-        setForm((current) => ({ ...current, name: current.name || session.customer.name }));
-      })
-      .catch((error) => console.warn('[customer] Could not restore customer session:', error.message));
+    const restoreSession = () => {
+      customerRequest('/api/public/customer/auth/session')
+        .then(async (session) => {
+          if (!active || !session.signedIn) return;
+          setCustomer(session.customer);
+          setForm((current) => ({ ...current, name: current.name || session.customer.name, phone: current.phone || session.customer.phone || '' }));
+          if (!catalogAvailable) return;
+          const localRows = cartRows();
+          const saved = localRows.length
+            ? await customerRequest('/api/public/customer/cart/merge', { method: 'POST', body: JSON.stringify({ items: apiCart(localRows) }) })
+            : await customerRequest('/api/public/customer/cart');
+          if (active) storeCart(saved.items || []);
+        })
+        .catch((error) => console.warn('[customer] Could not restore customer session:', error.message));
+    };
+    if (catalogReady) restoreSession();
+    else window.addEventListener('catalog:ready', restoreSession, { once: true });
     return () => {
       active = false;
+      window.removeEventListener('catalog:ready', restoreSession);
     };
   }, []);
 
@@ -53,15 +112,57 @@ export default function CustomerModals() {
     if (button) button.textContent = customer ? (customer.name?.split(' ')[0] || 'Account') : 'Sign in';
   }, [customer]);
 
+  useEffect(() => {
+    if (!customer) return undefined;
+    const onCartUpdated = (event) => {
+      const items = apiCart((event.detail || []).filter((row) => ITEMS[row.id] && ITEMS[row.id].cols[row.ci]).map((row) => ({
+        productId: row.id,
+        color: ITEMS[row.id].cols[row.ci].n,
+        size: row.size,
+        quantity: row.q,
+      })));
+      cartSyncQueue.current = cartSyncQueue.current
+        .then(() => customerRequest('/api/public/customer/cart', { method: 'PUT', body: JSON.stringify({ items }) }))
+        .catch((error) => console.warn('[customer] Could not sync customer cart:', error.message));
+    };
+    window.addEventListener('cart:updated', onCartUpdated);
+    return () => window.removeEventListener('cart:updated', onCartUpdated);
+  }, [customer]);
+
+  useEffect(() => {
+    if (!customer || !authOpen) return;
+    customerRequest('/api/public/customer/orders')
+      .then((result) => setOrders(result.orders || []))
+      .catch((error) => setMessage(error.message));
+  }, [customer, authOpen]);
+
+  useEffect(() => {
+    if (!checkoutOpen) return;
+    let active = true;
+    customerRequest('/api/public/customer/checkout/config')
+      .then((cfg) => { if (active) setCheckoutConfig(cfg); })
+      .catch(() => { if (active) setCheckoutConfig(null); });
+    return () => { active = false; };
+  }, [checkoutOpen]);
+
   function updateField(event) {
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
   }
 
-  function acceptSession(result) {
+  async function acceptSession(result) {
     setCustomer(result.customer);
-    setForm((current) => ({ ...current, name: current.name || result.customer.name }));
+    setForm((current) => ({ ...current, name: current.name || result.customer.name, phone: current.phone || result.customer.phone || '' }));
     saveCustomer(result.customer);
+    const localRows = cartRows();
+    if (catalogAvailable) {
+      const saved = localRows.length
+        ? await customerRequest('/api/public/customer/cart/merge', { method: 'POST', body: JSON.stringify({ items: apiCart(localRows) }) })
+        : await customerRequest('/api/public/customer/cart');
+      storeCart(saved.items || []);
+    }
     setAuthOpen(false);
+    setCheckoutOpen(returnToCheckout.current);
+    returnToCheckout.current = false;
   }
 
   async function emailSubmit(event) {
@@ -134,6 +235,7 @@ export default function CustomerModals() {
       await customerRequest('/api/public/customer/auth/logout', { method: 'POST', body: '{}' });
       setCustomer(null);
       saveCustomer(null);
+      setOrders([]);
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -157,9 +259,141 @@ export default function CustomerModals() {
     }
   }
 
+  function openRazorpayCheckout(result) {
+    const launch = () => {
+      if (!window.Razorpay) {
+        setMessage('Razorpay checkout could not load.');
+        return;
+      }
+      let verifiedOrFailed = false;
+      const checkout = new window.Razorpay({
+        key: result.keyId,
+        amount: result.amount,
+        currency: result.currency,
+        name: 'AD STYLES',
+        description: `Order ${result.orderNumber}`,
+        order_id: result.providerOrderId,
+        theme: { color: '#b30f1c' },
+        prefill: {
+          name: form.name || customer?.name || '',
+          email: customer?.email || '',
+          contact: form.phone,
+        },
+        notes: {
+          orderNumber: result.orderNumber,
+          city: form.city,
+        },
+        modal: {
+          ondismiss: () => {
+            if (verifiedOrFailed) return;
+            customerRequest('/api/public/customer/payments/cancel', {
+              method: 'POST',
+              body: JSON.stringify({ providerOrderId: result.providerOrderId, reason: 'customer_dismissed' }),
+            }).catch(() => {});
+            setMessage('Payment cancelled. Your bag is still saved so you can try again anytime.');
+          },
+        },
+        handler: async (response) => {
+          verifiedOrFailed = true;
+          setBusy(true);
+          try {
+            const verified = await customerRequest('/api/public/customer/payments/verify', {
+              method: 'POST',
+              body: JSON.stringify(response),
+            });
+            localStorage.removeItem('adsBag2');
+            window.dispatchEvent(new CustomEvent('cart:changed'));
+            customerRequest('/api/public/customer/cart', { method: 'PUT', body: JSON.stringify({ items: [] }) })
+              .catch((error) => console.warn('[customer] Could not clear saved cart:', error.message));
+            setPayment((current) => ({
+              ...current,
+              completed: true,
+              order: verified?.order || null,
+              paymentId: response.razorpay_payment_id,
+            }));
+            setMessage('Payment verified. Your order is confirmed.');
+          } catch (error) {
+            setMessage(error.message);
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+      checkout.on('payment.failed', (failure) => {
+        verifiedOrFailed = true;
+        const reason = failure?.error?.description || 'Payment was not completed.';
+        customerRequest('/api/public/customer/payments/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ providerOrderId: result.providerOrderId, reason: failure?.error?.code || 'payment_failed' }),
+        }).catch(() => {});
+        setMessage(`${reason} Please try again.`);
+      });
+      checkout.open();
+    };
+    if (window.Razorpay) {
+      launch();
+      return;
+    }
+    const existing = document.querySelector('script[data-razorpay]');
+    if (existing) {
+      existing.addEventListener('load', launch, { once: true });
+      existing.addEventListener('error', () => setMessage('Razorpay checkout could not load.'), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.dataset.razorpay = 'true';
+    script.onload = launch;
+    script.onerror = () => setMessage('Razorpay checkout could not load.');
+    document.head.appendChild(script);
+  }
+
+  async function createPayment(event) {
+    event.preventDefault();
+    if (!customer) {
+      returnToCheckout.current = true;
+      setCheckoutOpen(false);
+      setAuthOpen(true);
+      setMessage('');
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await customerRequest('/api/public/customer/payments/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: apiCart(cartRows()),
+          shippingAddress: {
+            fullName: form.name || customer.name,
+            phone: form.phone,
+            line1: form.address,
+            line2: form.line2,
+            city: form.city,
+            state: form.state,
+            postalCode: form.pincode,
+            country: 'India',
+          },
+          notes: form.notes,
+        }),
+      });
+      setPayment(result);
+      setMessage(`Order ${result.orderNumber} · Server total ₹${Number(result.total).toFixed(2)}${result.testMode ? ' · Razorpay test mode' : ''}`);
+      openRazorpayCheckout(result);
+    } catch (error) {
+      setPayment(null);
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function closeAll() {
     setAuthOpen(false);
+    setCheckoutOpen(false);
   }
+
+  const estimate = cartRows().reduce((sum, row) => sum + row.price * row.quantity, 0);
 
   return (
     <>
@@ -173,7 +407,21 @@ export default function CustomerModals() {
                 <h2>{customer.name || 'AD STYLES customer'}</h2>
                 <p>{customer.email}</p>
                 <h3 className="customer-orders-title">Your orders</h3>
-                <p>Order history is unavailable while SQL commerce is being completed.</p>
+                {orders.length ? (
+                  <ul className="customer-orders">
+                    {orders.map((order) => (
+                      <li key={order._id}>
+                        <strong>{order.orderNumber}</strong>
+                        <span>{order.status} · payment {order.payment?.status}{order.payment?.method ? ` (${order.payment.method.toUpperCase()})` : ''}</span>
+                        <span>₹{Number(order.total).toFixed(2)}</span>
+                        {order.payment?.details?.vpa && <small>UPI: {order.payment.details.vpa}</small>}
+                        {order.payment?.transactionId && <small>Ref: {order.payment.transactionId}</small>}
+                        {order.shippingAddress?.city && <small>Ship to: {order.shippingAddress.line1}, {order.shippingAddress.city} {order.shippingAddress.postalCode}</small>}
+                        <small>{(order.items || []).map((item) => `${item.name} (${item.size}) × ${item.quantity}`).join(', ')}</small>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p>No orders yet.</p>}
                 {message && <p className="customer-message" role="alert">{message}</p>}
                 <button className="customer-primary" type="button" onClick={logout} disabled={busy}>{busy ? 'Please wait...' : 'Sign out'}</button>
               </div>
@@ -208,6 +456,75 @@ export default function CustomerModals() {
         </div>
       )}
 
+      {checkoutOpen && (
+        <div className="customer-overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && closeAll()}>
+          <section className="customer-modal checkout-modal" role="dialog" aria-modal="true" aria-label="Checkout">
+            <button className="customer-close" type="button" onClick={closeAll} aria-label="Close">&times;</button>
+            <p className="customer-kicker">Secure checkout</p>
+            <h2>{payment?.completed ? 'Order confirmed' : 'Delivery details'}</h2>
+            {!customer ? (
+              <div className="checkout-login">
+                <p>Sign in or create an account to continue. Your bag will be preserved and you will return here afterwards.</p>
+                <button className="customer-primary" type="button" onClick={() => {
+                  returnToCheckout.current = true;
+                  setCheckoutOpen(false);
+                  setAuthOpen(true);
+                }}>Sign in to continue</button>
+              </div>
+            ) : payment?.completed ? (
+              <div className="checkout-summary">
+                <p className="customer-message success">Thank you. Your payment was verified and your order is confirmed.</p>
+                <div><span>Order number</span><strong>{payment.order?.orderNumber || payment.orderNumber}</strong></div>
+                <div><span>Total paid</span><strong>₹{Number(payment.order?.total ?? payment.total).toFixed(2)}</strong></div>
+                {payment.order?.payment?.method && <div><span>Payment method</span><strong>{payment.order.payment.method.toUpperCase()}{payment.order.payment.details?.vpa ? ` (${payment.order.payment.details.vpa})` : ''}</strong></div>}
+                {(payment.order?.payment?.transactionId || payment.paymentId) && <div><span>Payment ID</span><small>{payment.order?.payment?.transactionId || payment.paymentId}</small></div>}
+                {payment.order?.shippingAddress?.line1 && (
+                  <small>Delivering to: {payment.order.shippingAddress.fullName}, {payment.order.shippingAddress.line1}{payment.order.shippingAddress.line2 ? `, ${payment.order.shippingAddress.line2}` : ''}, {payment.order.shippingAddress.city}, {payment.order.shippingAddress.state} {payment.order.shippingAddress.postalCode} · {payment.order.shippingAddress.phone}</small>
+                )}
+                <button className="customer-primary" type="button" onClick={() => { setPayment(null); setMessage(''); closeAll(); }}>Done</button>
+              </div>
+            ) : (
+              <form className="customer-form checkout-form" onSubmit={createPayment}>
+                <div className="checkout-summary">
+                  <strong>Order summary</strong>
+                  {cartRows().map((row, index) => (
+                    <div key={`${row.productId}-${row.color}-${row.size}-${index}`}>
+                      <span>{row.name} · {row.color} · {row.size} × {row.quantity}</span>
+                      <span>₹{(row.price * row.quantity).toFixed(2)}</span>
+                    </div>
+                  ))}
+                  {checkoutConfig && (
+                    <div>
+                      <span>Shipping{checkoutConfig.freeShippingThreshold > 0 ? ` (free over ₹${checkoutConfig.freeShippingThreshold})` : ''}</span>
+                      <span>{checkoutConfig.freeShippingThreshold > 0 && estimate >= checkoutConfig.freeShippingThreshold ? 'Free' : checkoutConfig.shippingFee > 0 ? `₹${Number(checkoutConfig.shippingFee).toFixed(2)}` : 'Free'}</span>
+                    </div>
+                  )}
+                  <div className="checkout-estimate"><strong>Estimated subtotal</strong><strong>₹{estimate.toFixed(2)}</strong></div>
+                  <small>Pay securely with UPI (GPay, PhonePe, Paytm), Cards, Net banking or Wallets via Razorpay. Final price and live stock are verified before payment.</small>
+                </div>
+                {checkoutConfig && checkoutConfig.onlinePaymentsAvailable === false && (
+                  <p className="customer-message" role="alert">Online payment gateway is being activated. Please check back shortly or order via WhatsApp.</p>
+                )}
+                <label>Email address<input type="email" value={customer.email || ''} readOnly disabled /></label>
+                <label>Recipient name<input name="name" autoComplete="name" value={form.name} onChange={updateField} required /></label>
+                <label>Phone number<input name="phone" type="tel" autoComplete="tel" value={form.phone} onChange={updateField} required /></label>
+                <label>Delivery address<input name="address" autoComplete="address-line1" value={form.address} onChange={updateField} required /></label>
+                <label>Address line 2 / Landmark (optional)<input name="line2" autoComplete="address-line2" value={form.line2} onChange={updateField} /></label>
+                <div className="checkout-grid">
+                  <label>City<input name="city" autoComplete="address-level2" value={form.city} onChange={updateField} required /></label>
+                  <label>State<input name="state" autoComplete="address-level1" value={form.state} onChange={updateField} required /></label>
+                  <label>PIN code<input name="pincode" autoComplete="postal-code" value={form.pincode} onChange={updateField} required /></label>
+                </div>
+                <label>Delivery note (optional)<input name="notes" placeholder="Calling instructions, preferred time…" value={form.notes} onChange={updateField} maxLength={1000} /></label>
+                {message && <p className={`customer-message ${payment?.completed ? 'success' : ''}`} role="alert">{message}</p>}
+                <button className="customer-primary" type="submit" disabled={busy || cartRows().length === 0 || (checkoutConfig?.onlinePaymentsAvailable === false)}>
+                  {busy ? 'Creating payment...' : checkoutConfig?.testMode ? 'Pay now (test mode)' : 'Pay now (UPI / Card / Netbanking)'}
+                </button>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
     </>
   );
 }

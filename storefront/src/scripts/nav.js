@@ -30,6 +30,9 @@ export function syncNavSections(){
     var heroShop=document.querySelector('.hero-cta [data-go^="sec-"]');
     if(heroShop){heroShop.dataset.go='sec-'+firstCat;heroShop.setAttribute('href','#sec-'+firstCat)}
   }
+  /* Hide the direct hero Shoes shortcut only if there are no published shoes. */
+  var heroShoes=document.querySelector('.hero-cta [data-go="sec-shoes"]');
+  if(heroShoes&&!heroShoes.classList.contains('brand'))heroShoes.hidden=!STORE.shoes.length;
   navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
     .filter(function(n){var ok=!!(n.el&&!n.el.hidden);(n.a.closest('li')||n.a).hidden=!ok;return ok});
   if(NAVT){NAVT.tops=null;NAVT.act=-2}

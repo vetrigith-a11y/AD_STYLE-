@@ -2,6 +2,7 @@ import { inr, esc, toast, shake, pad, $ } from '../core/utils.js';
 import { offOf, HEART, SECL, priceHTML, dotsHTML, sizeWord, sizeBtns, viewsOf, hasPrice } from './products.js';
 import { wish, toggleWish } from './wishlist.js';
 import { ITEMS, STORE } from '../../data/store.js';
+import { NOPHOTO } from '../../data/catalog.js';
 import { openProduct } from './productViewer.js';
 import { addToCart } from './cart.js';
 
@@ -14,10 +15,10 @@ export function makeCard(it){
     (off?'<span class="badge off">-'+off+'%</span>':'')+(it.badge?'<span class="badge tag">'+esc(it.badge)+'</span>':'')+
     '<button class="wish" type="button" data-wish="'+id+'" aria-pressed="'+(wish.indexOf(it.id)>=0)+'" aria-label="Save '+name+' to wishlist">'+HEART+'</button>'+
     '<button class="qv" type="button" tabindex="-1">Quick view</button></div>'+
-    '<div class="cbody"><div class="cmeta"><span class="code">'+esc(it.code)+' · '+esc(it.sub||SECL[it.cat])+'</span></div>'+
+    '<div class="cbody"><div class="cmeta"><span class="code">'+esc(it.sub||SECL[it.cat])+'</span></div>'+
     '<h3>'+name+'</h3><p class="cprice">'+priceHTML(it)+'</p>'+
     '<div class="ccol"><div class="cdots" role="group" aria-label="Colours">'+dotsHTML(it,0,'cdot')+'</div><span class="cname"></span></div>'+
-    '<div class="csizes" role="group" aria-label="'+sizeWord(it)+'">'+sizeBtns(it,'csz','')+'</div>'+
+    '<div class="csizes" role="group" aria-label="'+sizeWord(it)+'"><span class="csz-lbl">'+esc(sizeWord(it))+'</span>'+sizeBtns(it,'csz','')+'</div>'+
     '<button class="addc" type="button">Add to cart</button></div>';
   setCardImgs(el,it,0);
   return el;
@@ -26,6 +27,8 @@ export function setCardImgs(el,it,ci){
   var vv=viewsOf(it,ci),a=vv[0],b=vv[1]||vv[0];
   var m=el.querySelector('.main'),h=el.querySelector('.alt');
   m.width=600;m.height=800;h.width=600;h.height=800;
+  m.onerror=function(){m.onerror=null;m.src=NOPHOTO;m.className='main fit'};
+  h.onerror=function(){h.onerror=null;h.src=m.src||NOPHOTO;h.className='alt '+(m.classList.contains('fit')?'fit':'fill')};
   m.src=a.f;m.className='main '+(a.m==='fit'?'fit':'fill');m.alt=it.name+', '+it.cols[ci].n;
   h.src=b.f;h.className='alt '+(b.m==='fit'?'fit':'fill');
   el.dataset.ci=ci;
@@ -68,12 +71,14 @@ export function listShop(body,key,chips){
   var items=STORE[key],st={f:'all',s:'featured'};
   body.innerHTML='<div class="tools"><div class="fchips" role="group" aria-label="Filter"></div><p class="count"></p><label class="tright">Sort<select class="sel" aria-label="Sort products">'+SORTS+'</select></label></div><div class="grid"></div>'+NOTE;
   var ch=body.querySelector('.fchips'),grid=body.querySelector('.grid'),sel=body.querySelector('.sel'),cnt=body.querySelector('.count');
-  if(chips)ch.innerHTML=chips.map(function(c){return '<button type="button" class="fchip" data-f="'+c[0]+'" aria-pressed="'+(c[0]==='all')+'">'+c[1]+'</button>'}).join('');
+  var activeChips=chips?chips.filter(function(c){return c[0]==='all'||items.some(function(it){return it.kind===c[0]})}):null;
+  if(activeChips&&activeChips.length>1)ch.innerHTML=activeChips.map(function(c){return '<button type="button" class="fchip" data-f="'+c[0]+'" aria-pressed="'+(c[0]==='all')+'">'+c[1]+'</button>'}).join('');
   else ch.remove();
   function paint(){
     var list=items.filter(function(it){return st.f==='all'||it.kind===st.f});
     var so=sorter(st.s);if(so)list=list.slice().sort(so);
     grid.innerHTML='';cnt.textContent=list.length+(list.length===1?' style':' styles');
+    grid.classList.toggle('is-sparse',list.length>0&&list.length<=2);
     if(!list.length){grid.innerHTML='<p class="empty">No styles in this filter yet.</p>';return}
     list.forEach(function(it){grid.appendChild(makeCard(it))});
   }

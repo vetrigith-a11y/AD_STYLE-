@@ -21,7 +21,7 @@
 .hero .hero-sub{color:#555}
 .hero .hint{color:var(--hx-red)}
 .hero .hint::after{background:linear-gradient(var(--hx-red),transparent)}
-.hero .hero-cta .btn.brand{background:var(--hx-red);border-color:var(--hx-red);box-shadow:0 14px 26px -14px rgba(179,15,28,.7)}
+.hero .hero-cta .btn.brand{background:var(--hx-red);border-color:var(--hx-red);box-shadow:none}
 .hero .hero-cta .btn.brand:hover{background:var(--hx-red-lo);border-color:var(--hx-red-lo)}
 .hero .hero-cta .btn:not(.brand):hover{background:#111;color:#fff}
 /* top bar: white to sit cleanly on the white page; its small logo in the same bold red */

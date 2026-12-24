@@ -40,9 +40,9 @@ export default function ProductDetails() {
           </div>
           <button className="btn wa" id="v-wa" type="button">Checkout / Pay now</button>{' '}
           <a className="vfull" id="v-full" href="#" hidden>View full details &rarr;</a>
-          <ul className="vdeliv"><li>Pick up from the shop in Tennur, Trichy</li><li>Delivery on request, arranged on WhatsApp</li><li>Come in and try it on before you buy</li></ul>
+          <ul className="vdeliv"><li>Pick up from the shop in Tennur, Trichy</li><li>Secure online checkout via Razorpay (UPI, Cards, Net banking)</li><li>Come in and try it on before you buy</li></ul>
           <div className="vdet" id="v-det"></div>
-          <p className="vnote">Sample prices and sizes. Ask at the shop for today&rsquo;s stock.</p>
+          <p className="vnote">Live prices and stock from the shop.</p>
         </aside>
       </div>
       <section className="vrel" id="v-rel" aria-label="More products"></section>

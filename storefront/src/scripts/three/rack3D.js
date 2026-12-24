@@ -51,10 +51,16 @@ export function initRack3D(){
   var info=q('.rk-info'),det=q('.rk-det'),ind=-1;
   function renderInfo(i,instant){
     var it=LIST[i].it,col=it.cols[0]&&it.cols[0].n;
+    var specRows=[];
+    if(String(it.fabric||'').trim())specRows.push('<dt>Fabric</dt><dd>'+esc(it.fabric)+'</dd>');
+    if(String(it.fit||'').trim())specRows.push('<dt>Fit</dt><dd>'+esc(it.fit)+'</dd>');
+    var szTxt=sizesText(it);
+    if(szTxt)specRows.push('<dt>Size</dt><dd>'+esc(szTxt)+'</dd>');
+    var specHtml=specRows.length?'<dl class="rk-spec">'+specRows.join('')+'</dl>':'';
     var html='<p class="rk-count">'+two(i+1)+' / '+two(G)+' · '+(CATN[it.cat]||'').toUpperCase()+'</p>'+
       '<h3 class="rk-name">'+esc(it.name)+(col?' <em>in '+esc(col)+'</em>':'')+'</h3>'+
       '<p class="rk-desc">'+esc(firstSentence(it.desc))+'</p>'+
-      '<dl class="rk-spec"><dt>Fabric</dt><dd>'+esc(it.fabric||'')+'</dd><dt>Fit</dt><dd>'+esc(it.fit||'')+'</dd><dt>Size</dt><dd>'+esc(sizesText(it))+'</dd></dl>'+
+      specHtml+
       '<div class="rk-row"><p class="rk-price">'+priceRow(it)+'</p><button class="rk-view" type="button">View details ↗</button></div>';
     if(instant||ind<0){info.innerHTML=html;ind=i;return}
     info.classList.add('swap');clearTimeout(renderInfo.t);

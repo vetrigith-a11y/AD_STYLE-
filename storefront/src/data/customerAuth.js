@@ -7,8 +7,8 @@ export function saveCustomer(customer) {
 }
 
 export function apiBase() {
-  const defaultApiBase = import.meta.env.DEV ? `${location.protocol}//${location.hostname}:5000` : '';
-  return defaultApiBase;
+  if (import.meta.env.VITE_API_BASE_URL) return String(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '');
+  return import.meta.env.DEV ? `${location.protocol}//${location.hostname}:5000` : '';
 }
 
 export async function customerRequest(path, options = {}) {
