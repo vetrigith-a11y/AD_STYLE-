@@ -19,8 +19,13 @@ import { assetCandidateUrls, streamRemoteAsset } from "../services/websiteAssetP
 import { fileOfWebPath } from "../services/websiteFiles.js";
 
 const SNAPSHOT_MIN_INTERVAL_MS = 60 * 1000;
+const CATALOG_FRESH_MS = 20 * 1000;
+const CATALOG_STALE_MS = 120 * 1000;
 let lastSnapshotWriteAt = 0;
 let lastSnapshotHash = "";
+let cachedCatalog = null;
+let cachedCatalogAt = 0;
+let catalogInFlight = null;
 
 function catalogSnapshotOptions() {
   const useR2 = storageMode() !== "local" && r2Configured();
@@ -40,6 +45,31 @@ function catalogSnapshotOptions() {
       });
     },
   };
+}
+
+function refreshCatalogInBackground() {
+  if (catalogInFlight) return catalogInFlight;
+  catalogInFlight = websiteCatalog(catalogSnapshotOptions())
+    .then((data) => {
+      cachedCatalog = data;
+      cachedCatalogAt = Date.now();
+      return data;
+    })
+    .finally(() => {
+      catalogInFlight = null;
+    });
+  return catalogInFlight;
+}
+
+async function getCachedPublicCatalog() {
+  const age = Date.now() - cachedCatalogAt;
+  if (cachedCatalog && age < CATALOG_FRESH_MS) return cachedCatalog;
+  if (cachedCatalog && age < CATALOG_STALE_MS) {
+    // Serve instantaneously from RAM and refresh live SQL/Sigma in the background.
+    refreshCatalogInBackground().catch(() => {});
+    return cachedCatalog;
+  }
+  return refreshCatalogInBackground();
 }
 
 const router = Router();
@@ -144,8 +174,8 @@ const productsQuery = z.object({
 
 router.get("/products", validate(productsQuery, "query"), async (req, res, next) => {
   try {
-    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
-    const catalog = await websiteCatalog(catalogSnapshotOptions());
+    res.set("Cache-Control", "public, max-age=30, s-maxage=30, stale-while-revalidate=300");
+    const catalog = await getCachedPublicCatalog();
     if (catalog.stockStale) res.set("X-Stock-Stale", "true");
     const category = req.q.category.toLowerCase();
     const term = req.q.search.toLowerCase();
@@ -171,8 +201,8 @@ router.get("/products", validate(productsQuery, "query"), async (req, res, next)
 
 router.get("/catalog.js", async (_req, res, next) => {
   try {
-    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
-    const data = await websiteCatalog(catalogSnapshotOptions());
+    res.set("Cache-Control", "public, max-age=30, s-maxage=30, stale-while-revalidate=300");
+    const data = await getCachedPublicCatalog();
     if (data.stockStale) res.set("X-Stock-Stale", "true");
     // JSON.stringify output is valid JS; escape "<" so no value can close the script context.
     const LS = String.fromCharCode(0x2028);

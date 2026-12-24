@@ -162,11 +162,15 @@ async function qBatch(runner, text, params = {}) {
   return result.recordsets || [];
 }
 
-/** Short-lived in-memory cache for read-only listProducts queries; cleared immediately on every write. */
+/** Short-lived in-memory cache for read-only listProducts/listVisibleProducts queries; cleared immediately on every write. */
 const LIST_CACHE_TTL_MS = 10_000;
+const VISIBLE_CACHE_TTL_MS = 15_000;
 const listCache = new Map();
+let visibleCache = null;
+let visibleInFlight = null;
 function clearListCache() {
   listCache.clear();
+  visibleCache = null;
 }
 
 /** Full products (with colours, photos, sizes, details, 3D model) loaded in ONE multi-result-set SQL round-trip. */
@@ -274,12 +278,22 @@ export async function listProducts({ visible = "any", category = "", search = ""
   return data;
 }
 
-/** Everything the public website may show: visible, categorised, linked to Sigma. */
+/** Everything the public website may show: visible, categorised, linked to Sigma.
+ * Cached for 15s with in-flight deduplication; cleared immediately on every write. */
 export async function listVisibleProducts() {
-  const pool = await getWebPool();
-  const rows = await q(pool, `SELECT ${PRODUCT_COLUMNS} FROM dbo.Products
-    WHERE WebsiteVisible = 1 AND SigmaProductId IS NOT NULL ORDER BY WebsiteCategory, RailOrder, DisplayName, Name`);
-  return loadFull(pool, rows);
+  if (visibleCache && Date.now() - visibleCache.at < VISIBLE_CACHE_TTL_MS) return visibleCache.data;
+  if (visibleInFlight) return visibleInFlight;
+  visibleInFlight = (async () => {
+    const pool = await getWebPool();
+    const rows = await q(pool, `SELECT ${PRODUCT_COLUMNS} FROM dbo.Products
+      WHERE WebsiteVisible = 1 AND SigmaProductId IS NOT NULL ORDER BY WebsiteCategory, RailOrder, DisplayName, Name`);
+    const data = await loadFull(pool, rows);
+    visibleCache = { data, at: Date.now() };
+    return data;
+  })().finally(() => {
+    visibleInFlight = null;
+  });
+  return visibleInFlight;
 }
 
 /** Website products for these Sigma IDs: Map(sigmaId -> { productId, name, sku, visible, category }). */
