@@ -298,7 +298,7 @@ export function initShoeWall(){
           '</div>'+
           '<div class="sp-tools"><div class="sp-thumbs" role="group" aria-label="Photos"></div>'+
             '<div class="sp-mode" hidden role="group" aria-label="View"><button type="button" data-mode="photo" aria-pressed="true">Photos</button><button type="button" data-mode="3d" aria-pressed="false">3D</button></div>'+
-            '<button type="button" class="sp-tryon" hidden>Try on model</button>'+
+            '<button type="button" class="sp-tryon" aria-label="Hold to try this shoe on the 3D model" hidden><span class="sp-tryon-fill" aria-hidden="true"></span><span class="sp-tryon-txt">Hold to try in 3D</span></button>'+
             '<div class="sp-zoom"><button type="button" data-z="-1" aria-label="Zoom out">&minus;</button><span class="sp-zpct">100%</span><button type="button" data-z="1" aria-label="Zoom in">+</button></div></div>'+
           '<p class="sp-hint"></p>'+
         '</div>'+
@@ -510,15 +510,67 @@ export function initShoeWall(){
         if(opener&&opener.focus)try{opener.focus({preventScroll:true})}catch(_){}
       }
     }
-    q('.sp-tryon').onclick=function(){
-      var it=items[cur],studio=window.adsStudio;
-      if(!studio||typeof studio.tryOnProduct!=='function'||!studio.tryOnProduct(it.id)){
-        toast('A try-on model is not available for this shoe yet');return;
+    (function wireHoldTryOn(){
+      var btn=q('.sp-tryon'),fillEl=btn.querySelector('.sp-tryon-fill'),txtEl=btn.querySelector('.sp-tryon-txt');
+      var HOLD_MS=850,holdT=0,holding=false,done=false;
+      function triggerTryOn(){
+        var it=items[cur],studio=window.adsStudio;
+        if(!it||!studio||typeof studio.tryOnProduct!=='function'||!studio.tryOnProduct(it.id)){
+          toast('A try-on model is not available for this shoe yet');return;
+        }
+        close(true);
+        if(document.body.classList.contains('page-shoes')){
+          document.body.classList.remove('page-shoes');
+          if(window.location.pathname!=='/')window.history.pushState({page:'home'},'','/');
+          window.dispatchEvent(new Event('resize'));
+        }
+        requestAnimationFrame(function(){
+          requestAnimationFrame(function(){
+            var target=document.getElementById('st-app');
+            if(target)target.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
+          });
+        });
       }
-      close(true);
-      var target=document.getElementById('st-app');
-      if(target)target.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});
-    };
+      function resetHold(){
+        if(holdT){clearTimeout(holdT);holdT=0}
+        holding=false;
+        btn.classList.remove('holding','done');
+        if(fillEl){fillEl.style.transition='transform .22s ease';fillEl.style.transform='scaleX(0)'}
+        if(txtEl)txtEl.textContent='Hold to try in 3D';
+      }
+      function startHold(e){
+        if(e.type==='pointerdown'&&e.button!==0&&e.pointerType==='mouse')return;
+        if(holding||btn.hidden)return;
+        holding=true;done=false;
+        btn.classList.add('holding');
+        if(fillEl){
+          fillEl.style.transition='none';
+          fillEl.style.transform='scaleX(0)';
+          void fillEl.offsetWidth;
+          fillEl.style.transition='transform '+(reduce?100:HOLD_MS)+'ms linear';
+          fillEl.style.transform='scaleX(1)';
+        }
+        if(txtEl)txtEl.textContent='Keep holding…';
+        holdT=setTimeout(function(){
+          holdT=0;done=true;holding=false;
+          btn.classList.remove('holding');btn.classList.add('done');
+          if(txtEl)txtEl.textContent='Opening 3D model…';
+          triggerTryOn();
+          setTimeout(resetHold,450);
+        },reduce?100:HOLD_MS);
+      }
+      btn.addEventListener('pointerdown',startHold);
+      btn.addEventListener('pointerup',function(){if(!done)resetHold()});
+      btn.addEventListener('pointerleave',function(){if(!done)resetHold()});
+      btn.addEventListener('pointercancel',function(){if(!done)resetHold()});
+      btn.addEventListener('contextmenu',function(e){e.preventDefault()});
+      btn.addEventListener('keydown',function(e){
+        if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();startHold(e)}
+      });
+      btn.addEventListener('keyup',function(e){
+        if((e.key===' '||e.key==='Enter')&&!done)resetHold();
+      });
+    })();
     function step(d){
       if(cur<0)return;size=null;cur=(cur+d+n)%n;from=from?true:null;
       fill();
