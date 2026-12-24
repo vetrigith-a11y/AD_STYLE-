@@ -29,7 +29,10 @@ function setPageMode(shoes,push){
 }
 function navMeasure(){
   var y=window.scrollY;
-  NAVT.tops=navLinks.map(function(n){return n.el.getBoundingClientRect().top+y});
+  NAVT.tops=navLinks.map(function(n){
+    if(n.a.dataset.go==='sec-shoes'||!n.el||n.el.offsetParent===null)return Infinity;
+    return n.el.getBoundingClientRect().top+y;
+  });
   var hero=$('hero');
   NAVT.heroBottom=hero?hero.getBoundingClientRect().bottom+y:0;
 }
