@@ -17,7 +17,11 @@ export default function Header() {
           <div className="hero-rule" aria-hidden="true"><i></i><b></b><i></i></div>
           <p className="hero-tag">Menswear for every day.</p>
           <p className="hero-sub">Shirts, T-shirts, trousers, jeans and shoes, straight from the shop floor.</p>
-          <div className="hero-cta"><a className="btn brand" href="#sec-shirts" data-go="sec-shirts">Shop the collection</a><a className="btn" href="/shoes" data-go="sec-shoes">Shoes</a><a className="btn" href="#contact" data-go="contact">Visit the shop</a></div>
+          <div className="hero-cta">
+            <a className="btn brand mag-btn" href="#sec-shirts" data-go="sec-shirts"><span className="mag-lbl">Shop the collection</span><span className="mag-arr" aria-hidden="true">→</span></a>
+            <a className="btn mag-btn" href="/shoes" data-go="sec-shoes"><span className="mag-lbl">Shoes</span><span className="mag-arr" aria-hidden="true">→</span></a>
+            <a className="btn mag-btn" href="#contact" data-go="contact"><span className="mag-lbl">Visit the shop</span><span className="mag-arr" aria-hidden="true">→</span></a>
+          </div>
         </div>
         <div className="hint" id="hint">Scroll</div>
       </div>
