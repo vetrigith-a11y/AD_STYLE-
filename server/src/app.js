@@ -5,13 +5,14 @@ import express from "express";
 import helmet from "helmet";
 import mongoose from "mongoose";
 import { env } from "./config/env.js";
+import { r2PublicOrigin } from "./config/r2.js";
 import { tailscaleEnabled } from "./services/tailscaleSupervisor.js";
 import { tailscaleStatus } from "./services/tailscaleStatus.js";
 import { healthStatus } from "./services/health.js";
 import { can, requireAuth } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
 import { adminAuthRepository } from "./services/adminAuthRepository.js";
-import { streamRemoteAsset } from "./services/websiteAssetProxy.js";
+import { assetCandidateUrls, streamRemoteAsset } from "./services/websiteAssetProxy.js";
 import authRouter from "./routes/auth.js";
 import categoriesRouter from "./routes/categories.js";
 import customersRouter from "./routes/customers.js";
@@ -33,11 +34,14 @@ app.locals.adminAuthRepository = adminAuthRepository;
 app.disable("x-powered-by");
 app.set("trust proxy", env.trustProxy);
 
+const r2Origin = r2PublicOrigin();
+const cspConnectSrc = ["'self'", ...(r2Origin ? [r2Origin] : [])];
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" }, // the storefront displays uploaded images
   contentSecurityPolicy: {
     directives: {
-      "img-src": ["'self'", "data:", "blob:", "https:", "http:"],
+      "img-src": ["'self'", "data:", "blob:", "https:", "http:", ...(r2Origin ? [r2Origin] : [])],
+      "connect-src": cspConnectSrc, // Three.js GLTFLoader CORS fetch against configured R2 origin only
       "font-src": ["'self'", "https://fonts.gstatic.com", "data:"],
       "style-src": ["'self'", "https://fonts.googleapis.com", "'unsafe-inline'"],
     },
@@ -107,9 +111,10 @@ for (const folder of ["products", "3d-models"]) {
     async (req, res, next) => {
       if (req.method !== "GET") return next();
       const webPath = `/assets/${folder}${req.path}`;
-      const candidates = folder === "products"
+      const rawCandidates = folder === "products"
         ? [webPath.replace(/\.(jpg|jpeg|png)$/i, ".webp"), webPath]
         : [webPath];
+      const candidates = rawCandidates.flatMap((p) => assetCandidateUrls(p));
       try {
         const streamed = await streamRemoteAsset(res, candidates, {
           contentType: folder === "3d-models" ? "model/gltf-binary" : undefined,

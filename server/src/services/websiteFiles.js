@@ -4,7 +4,9 @@ import { isIP } from "node:net";
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { env } from "../config/env.js";
-import { badRequest } from "../utils/http.js";
+import { isAllowedR2Url, r2Config, r2PublicUrlForKey, storageMode } from "../config/r2.js";
+import { createObjectStorage, createPresignedPutUrl, sha256Hex, SYNC_STATUS } from "./objectStorage.js";
+import { badRequest, conflict } from "../utils/http.js";
 
 /*
  * Product photos and 3D files, stored as files in the ad-styles-website folder (WEBSITE_DIR):
@@ -25,6 +27,23 @@ export const assetsDir = isReactSite ? resolve(siteRoot, "public/assets") : site
 const webPrefix = "/assets";
 export const PRODUCTS_FOLDER = "products";
 export const MODELS_FOLDER = "3d-models";
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+export const MAX_MODEL_BYTES = 100 * 1024 * 1024;
+export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+export const MIME_BY_EXT = Object.freeze({
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+  glb: "model/gltf-binary",
+});
+const EXT_BY_IMAGE_MIME = Object.freeze({
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/avif": "avif",
+});
 const trashRoot = resolve(siteRoot, "_deleted-files");
 
 /** Folder/file-safe form of a Sigma ID (IDs are like "BA-3598"). */
@@ -78,6 +97,8 @@ export async function readReferenceImage(sigmaId, webPath) {
     }
     if (env.publicUrl && url.origin === new URL(env.publicUrl).origin && url.pathname.startsWith("/uploads/")) {
       localPath = url.pathname;
+    } else if (isAllowedR2Url(value)) {
+      return { imageUri: url.href };
     } else {
       if (url.protocol !== "https:" || url.username || url.password || !url.hostname.includes(".")
         || isIP(url.hostname.replace(/^\[|\]$/g, ""))
@@ -147,34 +168,281 @@ export async function moveToTrash(absolute) {
 const niceName = (original) => String(original || "photo").replace(/\.[^.]+$/, "").toLowerCase()
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "photo";
 
-/** Saves photos into products/<SigmaID>/ and returns their web paths. */
-export async function saveProductImages(sigmaId, files) {
-  const folder = resolve(assetsDir, PRODUCTS_FOLDER, safeKey(sigmaId));
+/** Builds an immutable SHA-256 object key for a newly uploaded product photo. */
+export function immutablePhotoKey(sigmaId, originalname, sha256, ext) {
+  const key = safeKey(sigmaId);
+  const sha8 = String(sha256 || "").toLowerCase().slice(0, 8);
+  if (!/^[a-f0-9]{8}$/.test(sha8)) throw badRequest("Invalid photo checksum.");
+  const normalizedExt = ext === "jpeg" ? "jpg" : ext;
+  if (!["jpg", "png", "webp", "avif"].includes(normalizedExt)) throw badRequest("Unsupported image format.");
+  return `assets/${PRODUCTS_FOLDER}/${key}/${niceName(originalname)}-${sha8}.${normalizedExt}`;
+}
+
+/** Builds an immutable SHA-256 object key for a newly uploaded 3D GLB model. */
+export function immutableModelKey(sigmaId, sha256) {
+  const key = safeKey(sigmaId);
+  const sha8 = String(sha256 || "").toLowerCase().slice(0, 8);
+  if (!/^[a-f0-9]{8}$/.test(sha8)) throw badRequest("Invalid 3D model checksum.");
+  return `assets/${MODELS_FOLDER}/${key}-${sha8}.glb`;
+}
+
+/**
+ * Allows canonical local asset paths, legacy website paths, and ONLY the exact configured R2 domain.
+ * Rejects foreign https:// hosts when R2_PUBLIC_BASE_URL is configured (or when enforcing R2 allowlist).
+ */
+export function isAllowedAssetPath(value, { cfg = r2Config() } = {}) {
+  const v = String(value ?? "").trim();
+  if (v === "") return true;
+  if (v.length > 500 || v.includes("..") || v.includes("\\")) return false;
+  if (/^\/assets\/(products|3d-models|images|models)\/[\w./-]+$/.test(v)) return true;
+  if (/^\/uploads\/[\w.-]+$/.test(v)) return true;
+  if (/^(img|models)\/[\w./-]+$/.test(v)) return true;
+  if (/^https:\/\//i.test(v)) return isAllowedR2Url(v, cfg);
+  return false;
+}
+
+async function writeImmutableLocalFile(absolute, buffer, digest) {
+  await mkdir(dirname(absolute), { recursive: true });
+  if (existsSync(absolute)) {
+    const existingBuf = await readFile(absolute);
+    if (sha256Hex(existingBuf) === digest) return { duplicate: true };
+    throw conflict("Refusing to overwrite a different local file at the same immutable path.");
+  }
+  await writeFile(absolute, buffer, { flag: "wx" });
+  return { duplicate: false };
+}
+
+/**
+ * Saves photos according to STORAGE_MODE (local | dual | r2).
+ * - local (default): saves to <assetsDir>/products/<SigmaID>/<name>-<rand6>.<ext> (unchanged behavior).
+ * - dual: saves immutable <name>-<sha8>.<ext> locally AND uploads + verifies on R2.
+ * - r2: uploads + verifies immutable <name>-<sha8>.<ext> on R2 only (no local write).
+ */
+export async function saveProductImages(sigmaId, files, { storage = null, mode = storageMode() } = {}) {
+  const key = safeKey(sigmaId);
+  const folder = resolve(assetsDir, PRODUCTS_FOLDER, key);
   const prepared = files.map((file) => {
     const ext = detectImage(file.buffer);
     if (!ext) throw badRequest(`${file.originalname} is not a JPG, PNG, WebP or AVIF image.`);
-    return { file, name: `${niceName(file.originalname)}-${randomBytes(3).toString("hex")}.${ext}` };
+    const digest = sha256Hex(file.buffer);
+    const localName = mode === "local"
+      ? `${niceName(file.originalname)}-${randomBytes(3).toString("hex")}.${ext}`
+      : `${niceName(file.originalname)}-${digest.slice(0, 8)}.${ext}`;
+    const storageKey = mode === "local" ? null : immutablePhotoKey(key, file.originalname, digest, ext);
+    return { file, ext, digest, localName, storageKey, contentType: MIME_BY_EXT[ext] };
   });
-  await mkdir(folder, { recursive: true });
+
   const out = [];
-  for (const { file, name } of prepared) {
-    const absolute = join(folder, name);
-    await writeFile(absolute, file.buffer, { flag: "wx" }); // never overwrite
-    out.push({ url: webPathOf(absolute), name: file.originalname, size: file.size });
+  if (mode === "local") {
+    await mkdir(folder, { recursive: true });
+    for (const { file, digest, localName } of prepared) {
+      const absolute = join(folder, localName);
+      await writeFile(absolute, file.buffer, { flag: "wx" }); // never overwrite
+      out.push({ url: webPathOf(absolute), name: file.originalname, size: file.size, sha256: digest, storage: "local" });
+    }
+    return out;
+  }
+
+  const r2 = storage || createObjectStorage();
+  for (const item of prepared) {
+    const canonicalUrl = `/${item.storageKey}`;
+    if (mode === "dual") {
+      const absolute = join(folder, item.localName);
+      await writeImmutableLocalFile(absolute, item.file.buffer, item.digest);
+    }
+    const uploaded = await r2.putObject(item.storageKey, item.file.buffer, {
+      contentType: item.contentType,
+      cacheControl: IMMUTABLE_CACHE_CONTROL,
+      sha256: item.digest,
+      metadata: { sigmaId: key, kind: "photo" },
+    });
+    out.push({
+      url: uploaded.url || canonicalUrl,
+      canonicalUrl,
+      storageKey: item.storageKey,
+      name: item.file.originalname,
+      size: item.file.buffer.length,
+      sha256: item.digest,
+      duplicate: Boolean(uploaded.duplicate),
+      verified: Boolean(uploaded.verified),
+      storage: mode,
+      syncStatus: uploaded.syncStatus || SYNC_STATUS.PENDING_SHOP_PC,
+    });
   }
   return out;
 }
 
-/** Saves the 3D model as 3d-models/<SigmaID>.glb; an existing model is moved to _deleted-files first. */
-export async function saveProductModel(sigmaId, buffer) {
+/**
+ * Saves the 3D model according to STORAGE_MODE (local | dual | r2).
+ * - local (default): moves previous <SigmaID>.glb to _deleted-files and saves new file.
+ * - dual / r2: uses immutable <SigmaID>-<sha8>.glb, uploads + verifies on R2 (and local in dual mode).
+ */
+export async function saveProductModel(sigmaId, buffer, { storage = null, mode = storageMode() } = {}) {
   const problem = checkGlb(buffer);
   if (problem) throw badRequest(problem);
+  const key = safeKey(sigmaId);
+  const digest = sha256Hex(buffer);
   const folder = resolve(assetsDir, MODELS_FOLDER);
-  const absolute = join(folder, `${safeKey(sigmaId)}.glb`);
-  await mkdir(folder, { recursive: true });
-  const previous = await moveToTrash(absolute);
-  await writeFile(absolute, buffer, { flag: "wx" });
-  return { url: webPathOf(absolute), size: buffer.length, replaced: Boolean(previous) };
+
+  if (mode === "local") {
+    const absolute = join(folder, `${key}.glb`);
+    await mkdir(folder, { recursive: true });
+    const previous = await moveToTrash(absolute);
+    await writeFile(absolute, buffer, { flag: "wx" });
+    return { url: webPathOf(absolute), size: buffer.length, replaced: Boolean(previous), sha256: digest, storage: "local" };
+  }
+
+  const storageKey = immutableModelKey(key, digest);
+  const canonicalUrl = `/${storageKey}`;
+  let replaced = false;
+  if (mode === "dual") {
+    const absolute = join(folder, `${key}-${digest.slice(0, 8)}.glb`);
+    const localResult = await writeImmutableLocalFile(absolute, buffer, digest);
+    replaced = !localResult.duplicate && existsSync(join(folder, `${key}.glb`));
+  }
+  const r2 = storage || createObjectStorage();
+  const uploaded = await r2.putObject(storageKey, buffer, {
+    contentType: MIME_BY_EXT.glb,
+    cacheControl: IMMUTABLE_CACHE_CONTROL,
+    sha256: digest,
+    metadata: { sigmaId: key, kind: "model" },
+  });
+  return {
+    url: uploaded.url || canonicalUrl,
+    canonicalUrl,
+    storageKey,
+    size: buffer.length,
+    sha256: digest,
+    replaced,
+    duplicate: Boolean(uploaded.duplicate),
+    verified: Boolean(uploaded.verified),
+    storage: mode,
+    syncStatus: uploaded.syncStatus || SYNC_STATUS.PENDING_SHOP_PC,
+  };
+}
+
+/**
+ * Generates a short-lived presigned PUT upload target for direct browser-to-R2 uploads
+ * from the owner's PC (SANJAY) with strict size, type, and SHA-256 validation.
+ */
+export function createDirectUploadTarget({
+  sigmaId,
+  kind,
+  originalname,
+  contentType,
+  size,
+  sha256,
+  expiresIn = 300,
+  storageConfig = r2Config(),
+}) {
+  const key = safeKey(sigmaId);
+  const normalizedSha = String(sha256 || "").toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(normalizedSha)) {
+    throw badRequest("Provide the file's 64-character SHA-256 checksum.");
+  }
+  const byteSize = Number(size);
+  if (!Number.isFinite(byteSize) || byteSize <= 0) {
+    throw badRequest("File size must be a positive number of bytes.");
+  }
+
+  let objectKey;
+  let normalizedType;
+  let maxBytes;
+  if (kind === "photo") {
+    maxBytes = MAX_PHOTO_BYTES;
+    if (byteSize > maxBytes) throw badRequest("Each photo must be 5 MB or smaller.");
+    const ext = EXT_BY_IMAGE_MIME[String(contentType || "").toLowerCase()];
+    if (!ext) throw badRequest("Only JPG, PNG, WebP or AVIF images are allowed.");
+    normalizedType = MIME_BY_EXT[ext];
+    objectKey = immutablePhotoKey(key, originalname || "photo", normalizedSha, ext);
+  } else if (kind === "model") {
+    maxBytes = MAX_MODEL_BYTES;
+    if (byteSize > maxBytes) throw badRequest("The 3D model must be 100 MB or smaller.");
+    if (originalname && !/\.glb$/i.test(String(originalname))) {
+      throw badRequest("Only .glb 3D model files are allowed.");
+    }
+    normalizedType = MIME_BY_EXT.glb;
+    objectKey = immutableModelKey(key, normalizedSha);
+  } else {
+    throw badRequest("Upload kind must be 'photo' or 'model'.");
+  }
+
+  const presigned = createPresignedPutUrl({
+    key: objectKey,
+    contentType: normalizedType,
+    sha256: normalizedSha,
+    cacheControl: IMMUTABLE_CACHE_CONTROL,
+    expiresIn,
+    config: storageConfig,
+  });
+  const canonicalUrl = `/${objectKey}`;
+  return {
+    ...presigned,
+    canonicalUrl,
+    publicUrl: r2PublicUrlForKey(objectKey, storageConfig) || canonicalUrl,
+    size: byteSize,
+    maxBytes,
+    sha256: normalizedSha,
+    kind,
+    syncStatus: SYNC_STATUS.PENDING_SHOP_PC,
+  };
+}
+
+/**
+ * Verifies a browser-direct R2 upload (ownership to Sigma ID, existence, byte size, SHA-256, magic bytes).
+ * Only after this returns `verified: true` is it safe to remove a temporary file on SANJAY PC.
+ */
+export async function verifyDirectUpload({
+  sigmaId,
+  kind,
+  key: objectKey,
+  size,
+  sha256,
+  storage = null,
+}) {
+  const safeSigma = safeKey(sigmaId);
+  const rawKey = String(objectKey || "");
+  if (kind === "photo") {
+    if (!rawKey.startsWith(`assets/${PRODUCTS_FOLDER}/${safeSigma}/`)) {
+      throw badRequest("Uploaded photo key does not belong to this Sigma product.");
+    }
+  } else if (kind === "model") {
+    if (!new RegExp(`^assets/${MODELS_FOLDER}/${safeSigma.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-[a-f0-9]{8}\\.glb$`).test(rawKey)) {
+      throw badRequest("Uploaded 3D model key does not belong to this Sigma product.");
+    }
+  } else {
+    throw badRequest("Upload kind must be 'photo' or 'model'.");
+  }
+
+  const maxBytes = kind === "photo" ? MAX_PHOTO_BYTES : MAX_MODEL_BYTES;
+  const expectedSize = Number(size);
+  if (!Number.isFinite(expectedSize) || expectedSize <= 0 || expectedSize > maxBytes) {
+    throw badRequest(kind === "photo" ? "Each photo must be 5 MB or smaller." : "The 3D model must be 100 MB or smaller.");
+  }
+
+  const magicCheck = (buf) => {
+    if (kind === "photo") {
+      if (!detectImage(buf)) throw badRequest("Uploaded file is not a valid JPG, PNG, WebP or AVIF image.");
+    } else {
+      const problem = checkGlb(buf);
+      if (problem) throw badRequest(problem);
+    }
+  };
+
+  const r2 = storage || createObjectStorage();
+  const result = await r2.verifyUploadedObject(rawKey, { expectedSize, expectedSha256: sha256, magicCheck });
+  const canonicalUrl = `/${rawKey}`;
+  return {
+    verified: true,
+    url: result.url || canonicalUrl,
+    canonicalUrl,
+    storageKey: rawKey,
+    size: result.size,
+    sha256: result.sha256,
+    contentType: result.contentType,
+    syncStatus: SYNC_STATUS.PENDING_SHOP_PC,
+    safeToDeleteLocalTemp: true,
+  };
 }
 
 /** Moves one stored photo/model (by its web path) aside. Paths outside products/ and 3d-models/ are ignored. */

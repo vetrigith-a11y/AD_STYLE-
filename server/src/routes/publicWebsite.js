@@ -11,10 +11,36 @@ import { z } from "zod";
 import { validate } from "../middleware/validate.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { websiteCatalog } from "../services/websiteCatalog.js";
+import { readCatalogSnapshot, websiteCatalog, writeCatalogSnapshot } from "../services/websiteCatalog.js";
+import { r2Configured, storageMode } from "../config/r2.js";
+import { defaultObjectStorage } from "../services/objectStorage.js";
 import { isWebDbUnavailable, listVisibleProducts } from "../services/webDb.js";
-import { streamRemoteAsset } from "../services/websiteAssetProxy.js";
+import { assetCandidateUrls, streamRemoteAsset } from "../services/websiteAssetProxy.js";
 import { fileOfWebPath } from "../services/websiteFiles.js";
+
+const SNAPSHOT_MIN_INTERVAL_MS = 60 * 1000;
+let lastSnapshotWriteAt = 0;
+let lastSnapshotHash = "";
+
+function catalogSnapshotOptions() {
+  const useR2 = storageMode() !== "local" && r2Configured();
+  const storage = useR2 ? defaultObjectStorage : null;
+  return {
+    useSnapshotFallback: process.env.CATALOG_SNAPSHOT_FALLBACK !== "false",
+    snapshotReader: () => readCatalogSnapshot({ storage }),
+    snapshotWriter: async (cleanCatalog) => {
+      const now = Date.now();
+      if (now - lastSnapshotWriteAt < SNAPSHOT_MIN_INTERVAL_MS) return;
+      const hash = createHash("sha256").update(JSON.stringify(cleanCatalog.products)).digest("hex");
+      if (hash === lastSnapshotHash) return;
+      lastSnapshotWriteAt = now;
+      lastSnapshotHash = hash;
+      writeCatalogSnapshot(cleanCatalog, { storage }).catch((err) => {
+        console.warn(`Public catalogue snapshot write skipped: ${err?.message || "unknown error"}`);
+      });
+    },
+  };
+}
 
 const router = Router();
 
@@ -58,7 +84,8 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
     const webpAbsolute = fileOfWebPath(webpSource);
     const absolute = webpAbsolute && existsSync(webpAbsolute) ? webpAbsolute : fileOfWebPath(source);
     if (!absolute || !existsSync(absolute)) {
-      const streamed = await streamRemoteAsset(res, [webpSource, source], { cacheControl: "public, max-age=3600", timeoutMs: 15000 });
+      const candidates = [webpSource, source].flatMap((p) => assetCandidateUrls(p));
+      const streamed = await streamRemoteAsset(res, candidates, { cacheControl: "public, max-age=3600", timeoutMs: 15000 });
       if (streamed) return undefined;
       return res.sendStatus(404);
     }
@@ -85,7 +112,7 @@ router.get("/models/:websiteId.glb", async (req, res, next) => {
     const absolute = fileOfWebPath(modelUrl);
     if (!absolute || !existsSync(absolute)) {
       if (!modelUrl) return res.sendStatus(404);
-      const streamed = await streamRemoteAsset(res, [modelUrl], {
+      const streamed = await streamRemoteAsset(res, assetCandidateUrls(modelUrl), {
         contentType: "model/gltf-binary",
         cacheControl: "public, max-age=3600",
         timeoutMs: 30000,
@@ -118,7 +145,8 @@ const productsQuery = z.object({
 router.get("/products", validate(productsQuery, "query"), async (req, res, next) => {
   try {
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
-    const catalog = await websiteCatalog();
+    const catalog = await websiteCatalog(catalogSnapshotOptions());
+    if (catalog.stockStale) res.set("X-Stock-Stale", "true");
     const category = req.q.category.toLowerCase();
     const term = req.q.search.toLowerCase();
     let products = catalog.products.filter((product) =>
@@ -144,7 +172,8 @@ router.get("/products", validate(productsQuery, "query"), async (req, res, next)
 router.get("/catalog.js", async (_req, res, next) => {
   try {
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
-    const data = await websiteCatalog();
+    const data = await websiteCatalog(catalogSnapshotOptions());
+    if (data.stockStale) res.set("X-Stock-Stale", "true");
     // JSON.stringify output is valid JS; escape "<" so no value can close the script context.
     const LS = String.fromCharCode(0x2028);
     const PS = String.fromCharCode(0x2029);

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ArrowLeft, ArrowRight, ImagePlus, Loader2, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { api } from "../../lib/api.js";
+import { uploadAssetWithFallback } from "../../lib/directUpload.js";
 import { useToast } from "../../lib/toast.jsx";
 import { cx, Thumb } from "./primitives.jsx";
 
@@ -12,7 +13,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
  * Uploads images to the admin API and returns their URLs.
  * value: string[] of URLs. multiple=false keeps a single image.
  */
-export default function ImageUploader({ value = [], onChange, multiple = true, max = 8, aspect = "aspect-square", label = "Upload images", uploadPath = "/uploads" }) {
+export default function ImageUploader({ value = [], onChange, multiple = true, max = 8, aspect = "aspect-square", label = "Upload images", uploadPath = "/uploads", sigmaId = "" }) {
   const input = useRef(null);
   const toast = useToast();
   const [uploading, setUploading] = useState(false);
@@ -30,7 +31,21 @@ export default function ImageUploader({ value = [], onChange, multiple = true, m
     if (!files.length) return undefined;
     setUploading(true);
     try {
-      const uploaded = await api.upload(files, uploadPath);
+      let uploaded = [];
+      if (sigmaId) {
+        for (const file of files) {
+          const result = await uploadAssetWithFallback({
+            sigmaId,
+            kind: "photo",
+            file,
+            apiClient: api,
+            fallbackUpload: async () => ({ file: (await api.upload([file], uploadPath))[0] }),
+          });
+          if (result?.file) uploaded.push(result.file);
+        }
+      } else {
+        uploaded = await api.upload(files, uploadPath);
+      }
       const urls = uploaded.map((file) => file.url);
       onChange(multiple ? [...value, ...urls] : urls.slice(0, 1));
     } catch (error) {

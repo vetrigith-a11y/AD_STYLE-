@@ -22,8 +22,9 @@ import { validate } from "../middleware/validate.js";
 import * as sigma from "../services/sigma.js";
 import * as web from "../services/webDb.js";
 import * as files from "../services/websiteFiles.js";
+import { r2Configured, storageMode } from "../config/r2.js";
 import { assertImageDiscoveryEnabled, productIdentity, searchGoogleWebDetection } from "../services/imageDiscovery.js";
-import { asyncHandler, badRequest, notFound } from "../utils/http.js";
+import { asyncHandler, badRequest, HttpError, notFound } from "../utils/http.js";
 
 const router = Router();
 
@@ -48,10 +49,10 @@ const route = (handler) => asyncHandler(async (req, res, next) => {
 /* ---------- validation ---------- */
 const hex = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a colour like #1a1a1a.");
 // Photos/3D: files saved by this API (/assets/products/..., /assets/3d-models/...), the site's own img/ and models/ folders,
-// its /assets/images|models folders, older /uploads/ files, or https:// links.
+// its /assets/images|models folders, older /uploads/ files, or ONLY the exact configured R2_PUBLIC_BASE_URL HTTPS domain.
 const webPath = z.string().trim().max(500).refine(
-  (v) => v === "" || (!v.includes("..") && /^(https:\/\/[^\s"'<>]+|\/assets\/(products|3d-models|images|models)\/[\w./-]+|\/uploads\/[\w.-]+|img\/[\w./-]+|models\/[\w./-]+)$/.test(v)),
-  "Use an uploaded file, an https:// link, or a file in the website's folders.",
+  (v) => files.isAllowedAssetPath(v),
+  "Use an uploaded file, a file in the website's folders, or the configured R2 asset URL.",
 );
 const sku = z.string().trim().min(2, "Enter a SKU.").max(40).regex(/^[A-Za-z0-9._-]+$/, "Use letters, numbers, dots, dashes or underscores.");
 const fields = {
@@ -261,6 +262,53 @@ router.put("/files/:sigmaId/model", can("catalog:write"), runUpload(modelUpload.
     product = await web.setModel3d({ id: existing.productId, model: { glbUrl: saved.url, kind: current.model3d?.kind || "tryon", validated: false }, by: req.user?.name });
   }
   res.status(201).json({ file: saved, product });
+}));
+
+const directUploadUrlBody = z.object({
+  kind: z.enum(["photo", "model"]),
+  originalname: z.string().trim().min(1).max(200),
+  contentType: z.string().trim().min(1).max(100),
+  size: z.number().int().positive(),
+  sha256: z.string().trim().regex(/^[a-fA-F0-9]{64}$/, "Provide a 64-character SHA-256 hex checksum."),
+}).strict();
+
+const verifyDirectUploadBody = z.object({
+  kind: z.enum(["photo", "model"]),
+  key: z.string().trim().min(1).max(512),
+  size: z.number().int().positive(),
+  sha256: z.string().trim().regex(/^[a-fA-F0-9]{64}$/, "Provide a 64-character SHA-256 hex checksum."),
+}).strict();
+
+router.post("/files/:sigmaId/upload-url", can("catalog:write"), validate(directUploadUrlBody), route(async (req, res) => {
+  const sigmaId = sigmaIdOf(req);
+  if (storageMode() === "local" || !r2Configured()) {
+    throw new HttpError(503, "Direct R2 uploads are not enabled right now.");
+  }
+  await requireSigmaProduct(sigmaId);
+  const target = files.createDirectUploadTarget({ sigmaId, ...req.body });
+  res.status(201).json(target);
+}));
+
+router.post("/files/:sigmaId/verify", can("catalog:write"), validate(verifyDirectUploadBody), route(async (req, res) => {
+  const sigmaId = sigmaIdOf(req);
+  if (storageMode() === "local" || !r2Configured()) {
+    throw new HttpError(503, "Direct R2 uploads are not enabled right now.");
+  }
+  await requireSigmaProduct(sigmaId);
+  const verified = await files.verifyDirectUpload({ sigmaId, ...req.body });
+  let product = null;
+  if (req.body.kind === "model") {
+    const [existing] = [...(await web.productsBySigmaIds([sigmaId])).values()];
+    if (existing) {
+      const current = await web.getProduct(existing.productId);
+      product = await web.setModel3d({
+        id: existing.productId,
+        model: { glbUrl: verified.url, kind: current.model3d?.kind || "tryon", validated: false },
+        by: req.user?.name,
+      });
+    }
+  }
+  res.status(200).json({ verified: true, file: verified, product, safeToDeleteLocalTemp: true });
 }));
 
 router.delete("/files/:sigmaId/model", can("catalog:write"), route(async (req, res) => {
