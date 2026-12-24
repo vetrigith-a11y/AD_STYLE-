@@ -245,6 +245,16 @@ function safeError(message, status = 502) {
   return new HttpError(status, message);
 }
 
+async function safeS3Code(res) {
+  try {
+    const text = await res.text();
+    const match = /<Code>([A-Za-z0-9._-]{1,64})<\/Code>/.exec(text);
+    return match ? match[1] : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Factory creating an S3-compatible R2 storage client.
  * Pass `fetchImpl` in tests to mock all HTTP interactions without network access.
@@ -353,9 +363,9 @@ export function createObjectStorage({ config = r2Config(), fetchImpl = fetch, ti
       if (!/^[a-z0-9-]+$/i.test(k) || v === undefined || v === null) continue;
       extraMeta[`x-amz-meta-${k.toLowerCase()}`] = String(v);
     }
+    // Omit content-length from SigV4 SignedHeaders because Fetch/undici manages it internally.
     const headers = {
       "content-type": contentType,
-      "content-length": String(buffer.length),
       "cache-control": cacheControl,
       ...extraMeta,
       "x-amz-meta-sha256": digest,
@@ -369,7 +379,10 @@ export function createObjectStorage({ config = r2Config(), fetchImpl = fetch, ti
       body: buffer,
       payloadHash: digest,
     });
-    if (!res.ok) throw safeError(`R2 PUT failed (HTTP ${res.status}).`, 502);
+    if (!res.ok) {
+      const code = await safeS3Code(res);
+      throw safeError(`R2 PUT failed (HTTP ${res.status}${code ? `: ${code}` : ""}).`, 502);
+    }
 
     const verified = await headObject(safeKey);
     if (!verified.exists) {
