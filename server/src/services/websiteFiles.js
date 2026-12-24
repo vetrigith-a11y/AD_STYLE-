@@ -27,6 +27,7 @@ export const assetsDir = isReactSite ? resolve(siteRoot, "public/assets") : site
 const webPrefix = "/assets";
 export const PRODUCTS_FOLDER = "products";
 export const MODELS_FOLDER = "3d-models";
+export const ALREADY_STORED_MESSAGE = "You already stored it.";
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 export const MAX_MODEL_BYTES = 100 * 1024 * 1024;
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
@@ -264,6 +265,8 @@ export async function saveProductImages(sigmaId, files, { storage = null, mode =
       size: item.file.buffer.length,
       sha256: item.digest,
       duplicate: Boolean(uploaded.duplicate),
+      alreadyStored: Boolean(uploaded.duplicate),
+      ...(uploaded.duplicate ? { message: ALREADY_STORED_MESSAGE } : {}),
       verified: Boolean(uploaded.verified),
       storage: mode,
       syncStatus: uploaded.syncStatus || SYNC_STATUS.PENDING_SHOP_PC,
@@ -315,10 +318,74 @@ export async function saveProductModel(sigmaId, buffer, { storage = null, mode =
     sha256: digest,
     replaced,
     duplicate: Boolean(uploaded.duplicate),
+    alreadyStored: Boolean(uploaded.duplicate),
+    ...(uploaded.duplicate ? { message: ALREADY_STORED_MESSAGE } : {}),
     verified: Boolean(uploaded.verified),
     storage: mode,
     syncStatus: uploaded.syncStatus || SYNC_STATUS.PENDING_SHOP_PC,
   };
+}
+
+/**
+ * Checks whether the exact same file (by SHA-256) is ALREADY stored in R2 for this Sigma product
+ * (even if renamed!). Never deletes or overwrites the existing stored file.
+ */
+export async function findExistingDuplicate({ sigmaId, kind, originalname, contentType, sha256, storage = null }) {
+  const key = safeKey(sigmaId);
+  const normalizedSha = String(sha256 || "").toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(normalizedSha)) return null;
+  const sha8 = normalizedSha.slice(0, 8);
+  const r2 = storage || createObjectStorage();
+  const cfg = r2.config || r2Config();
+
+  let exactKey = null;
+  if (kind === "photo") {
+    const ext = EXT_BY_IMAGE_MIME[String(contentType || "").toLowerCase()];
+    if (ext) exactKey = immutablePhotoKey(key, originalname || "photo", normalizedSha, ext);
+  } else if (kind === "model") {
+    exactKey = immutableModelKey(key, normalizedSha);
+  }
+
+  const buildHit = (matchedKey, head) => ({
+    alreadyStored: true,
+    duplicate: true,
+    message: ALREADY_STORED_MESSAGE,
+    file: {
+      url: head?.url || r2PublicUrlForKey(matchedKey, cfg) || `/${matchedKey}`,
+      canonicalUrl: `/${matchedKey}`,
+      storageKey: matchedKey,
+      size: head?.size ?? null,
+      sha256: normalizedSha,
+      contentType: head?.contentType || contentType || null,
+      duplicate: true,
+      alreadyStored: true,
+      verified: true,
+      syncStatus: head?.syncStatus || SYNC_STATUS.PENDING_SHOP_PC,
+    },
+  });
+
+  if (exactKey) {
+    const head = await r2.headObject(exactKey);
+    if (head.exists && (!head.sha256 || head.sha256 === normalizedSha)) {
+      return buildHit(exactKey, head);
+    }
+  }
+
+  // Also detect renamed duplicates inside this product's folder (matching -<sha8>. or metadata sha256).
+  const prefix = kind === "photo" ? `assets/${PRODUCTS_FOLDER}/${key}/` : `assets/${MODELS_FOLDER}/${key}-`;
+  try {
+    const listed = await r2.listObjectsV2({ prefix, maxKeys: 100 });
+    const candidate = (listed.objects || []).find((o) => o.key.includes(`-${sha8}.`));
+    if (candidate) {
+      const head = await r2.headObject(candidate.key);
+      if (head.exists && (!head.sha256 || head.sha256 === normalizedSha)) {
+        return buildHit(candidate.key, head);
+      }
+    }
+  } catch {
+    // Non-fatal: fall through to normal upload-url flow.
+  }
+  return null;
 }
 
 /**

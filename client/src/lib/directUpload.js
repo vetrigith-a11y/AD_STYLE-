@@ -73,6 +73,19 @@ export async function uploadAssetDirect({
     sha256,
   });
 
+  if (target?.alreadyStored && target?.file?.url) {
+    return {
+      verified: true,
+      duplicate: true,
+      alreadyStored: true,
+      message: target.message || "You already stored it.",
+      safeToDeleteLocalTemp: true,
+      file: target.file,
+      product: null,
+      mode: "already_stored",
+    };
+  }
+
   if (!target?.uploadUrl || !target?.key) {
     throw new Error("The server did not return a valid R2 upload target.");
   }

@@ -156,6 +156,40 @@ describe("Gate 2.1 directUpload client helper", () => {
     );
   });
 
+  it("skips PUT and returns 'You already stored it.' when backend detects a duplicate SHA-256", async () => {
+    let putCalled = false;
+    const result = await uploadAssetDirect({
+      sigmaId: "BA-3615",
+      kind: "photo",
+      file: fakeFile(TINY_PNG, "renamed-copy.png", "image/png"),
+      apiClient: {
+        post: async (path) => {
+          assert.ok(path.endsWith("/upload-url"));
+          return {
+            alreadyStored: true,
+            duplicate: true,
+            message: "You already stored it.",
+            file: {
+              url: "https://assets.example.com/assets/products/BA-3615/front-deadbeef.png",
+              duplicate: true,
+              alreadyStored: true,
+              verified: true,
+            },
+          };
+        },
+      },
+      fetchImpl: async () => {
+        putCalled = true;
+        throw new Error("must not PUT duplicate");
+      },
+    });
+    assert.equal(putCalled, false);
+    assert.equal(result.mode, "already_stored");
+    assert.equal(result.alreadyStored, true);
+    assert.equal(result.duplicate, true);
+    assert.equal(result.message, "You already stored it.");
+  });
+
   it("wires ImageUploader and WebsiteProducts cleanly with zero R2 secrets", async () => {
     const [directSrc, uploaderSrc, wpSrc] = await Promise.all([
       readFile(join(root, "client/src/lib/directUpload.js"), "utf8"),

@@ -246,7 +246,12 @@ router.post("/files/:sigmaId/photos", can("catalog:write"), runUpload(photoUploa
   const sigmaId = sigmaIdOf(req);
   if (!req.files?.length) throw badRequest("Choose at least one photo to upload.");
   await requireSigmaProduct(sigmaId);
-  res.status(201).json({ files: await files.saveProductImages(sigmaId, req.files) });
+  const saved = await files.saveProductImages(sigmaId, req.files);
+  const duplicates = saved.filter((f) => f.duplicate || f.alreadyStored).length;
+  res.status(201).json({
+    files: saved,
+    ...(duplicates > 0 ? { duplicates, alreadyStored: true, message: files.ALREADY_STORED_MESSAGE } : {}),
+  });
 }));
 
 router.put("/files/:sigmaId/model", can("catalog:write"), runUpload(modelUpload.single("model"), "The 3D model must be 100 MB or smaller."), route(async (req, res) => {
@@ -261,7 +266,11 @@ router.put("/files/:sigmaId/model", can("catalog:write"), runUpload(modelUpload.
     const current = await web.getProduct(existing.productId);
     product = await web.setModel3d({ id: existing.productId, model: { glbUrl: saved.url, kind: current.model3d?.kind || "tryon", validated: false }, by: req.user?.name });
   }
-  res.status(201).json({ file: saved, product });
+  res.status(saved.duplicate ? 200 : 201).json({
+    file: saved,
+    product,
+    ...(saved.duplicate ? { duplicate: true, alreadyStored: true, message: files.ALREADY_STORED_MESSAGE } : {}),
+  });
 }));
 
 const directUploadUrlBody = z.object({
@@ -285,6 +294,10 @@ router.post("/files/:sigmaId/upload-url", can("catalog:write"), validate(directU
     throw new HttpError(503, "Direct R2 uploads are not enabled right now.");
   }
   await requireSigmaProduct(sigmaId);
+  const existing = await files.findExistingDuplicate({ sigmaId, ...req.body }).catch(() => null);
+  if (existing?.alreadyStored) {
+    return res.status(200).json(existing);
+  }
   const target = files.createDirectUploadTarget({ sigmaId, ...req.body });
   res.status(201).json(target);
 }));
