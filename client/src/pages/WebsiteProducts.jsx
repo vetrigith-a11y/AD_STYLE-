@@ -8,6 +8,7 @@ import {
   Table, Td, Textarea, Th, Thumb, Toggle, Tr, cx,
 } from "../components/ui/primitives.jsx";
 import { api } from "../lib/api.js";
+import { uploadAssetWithFallback } from "../lib/directUpload.js";
 import { useAuth } from "../lib/auth.jsx";
 import { money, num } from "../lib/format.js";
 import { useApi } from "../lib/hooks.js";
@@ -29,10 +30,11 @@ export const WEBSITE_CATEGORIES = [
 ];
 const CATEGORY_LABEL = Object.fromEntries(WEBSITE_CATEGORIES.map((c) => [c.value, c.label]));
 
-/** Website-folder paths -> admin preview URLs (the API serves the website's files under /website-files). */
+/** Website-folder paths -> admin preview URLs (R2 HTTPS URLs pass through directly; local files use /website-files). */
 export const previewSrc = (src) => {
   const s = String(src || "");
   if (!s) return "";
+  if (/^https:\/\//i.test(s)) return s;
   if (/^(img|models)\//.test(s)) return `/website-files/${s}`;
   if (/^\/assets\/(products|3d-models)\//.test(s)) return `/website-files${s}`;
   if (s.startsWith("/assets/images/")) return `/website-files/img/${s.slice(15)}`;
@@ -252,6 +254,7 @@ function ImageDiscoveryPanel({ productId, sigmaId, form, set, photosPath, readOn
             multiple={false}
             label="Upload reference photo"
             uploadPath={photosPath}
+            sigmaId={sigmaId}
             onChange={(urls) => {
               const src = urls[0];
               if (!src) return;
@@ -330,7 +333,7 @@ function ImageDiscoveryPanel({ productId, sigmaId, form, set, photosPath, readOn
   );
 }
 
-function PathOrUpload({ value, onChange, label, hint, error, uploadPath, disabled }) {
+function PathOrUpload({ value, onChange, label, hint, error, uploadPath, sigmaId, disabled }) {
   return (
     <Field label={label} error={error} hint={hint || "Upload a photo (saved under /assets/products/<SigmaID>/), or enter an https:// link or website-folder path."}>
       <div className="flex items-start gap-3">
@@ -338,7 +341,7 @@ function PathOrUpload({ value, onChange, label, hint, error, uploadPath, disable
         <div className="min-w-0 flex-1 space-y-2">
           <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="/assets/products/… or https://…" />
           {!disabled && uploadPath && (
-            <ImageUploader value={[]} multiple={false} label="Upload" uploadPath={uploadPath} onChange={(urls) => urls[0] && onChange(urls[0])} />
+            <ImageUploader value={[]} multiple={false} label="Upload" uploadPath={uploadPath} sigmaId={sigmaId} onChange={(urls) => urls[0] && onChange(urls[0])} />
           )}
         </div>
       </div>
@@ -366,6 +369,7 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
   const toast = useToast();
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
+  const [lastUploadInfo, setLastUploadInfo] = useState(null);
   const { data: fileInfo, reload } = useApi(sigmaId ? filesPath(sigmaId) : null);
   const onDisk = fileInfo?.model;
   useEffect(() => {
@@ -378,9 +382,23 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
     if (file.size > 100 * 1024 * 1024) return toast.error("The 3D model must be 100 MB or smaller.");
     setBusy(true);
     try {
-      const res = await api.uploadFile(`${filesPath(sigmaId)}/model`, file, "model");
+      const res = await uploadAssetWithFallback({
+        sigmaId,
+        kind: "model",
+        file,
+        apiClient: api,
+        fallbackUpload: () => api.uploadFile(`${filesPath(sigmaId)}/model`, file, "model"),
+      });
       onChange({ kind: value?.kind || "tryon", validated: false, glbUrl: res.file.url });
-      toast.success(res.file.replaced ? "3D model replaced (old file moved to _deleted-files)." : `3D model saved as ${res.file.url}.`);
+      setLastUploadInfo(res.file.syncStatus || res.file.verified ? {
+        syncStatus: res.file.syncStatus || null,
+        verified: Boolean(res.file.verified),
+        sha256: res.file.sha256 || null,
+      } : null);
+      const syncNote = res.file.verified && res.file.syncStatus === "pending_shop_pc"
+        ? " Verified in R2 (Shop PC sync pending; safe to remove local temp copy)."
+        : "";
+      toast.success((res.file.replaced ? "3D model replaced (old file moved to _deleted-files)." : `3D model saved as ${res.file.url}.`) + syncNote);
       reload();
       if (productId) onSaved?.();
     } catch (err) {
@@ -416,6 +434,12 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
           {value?.glbUrl ? (
             <p className="truncate text-sm text-ink"><a className="underline decoration-white/30 hover:decoration-white" href={previewSrc(value.glbUrl)} target="_blank" rel="noreferrer">{value.glbUrl}</a>{onDisk ? <span className="text-ink-3"> · {kb(onDisk.size)}</span> : null}</p>
           ) : <p className="text-sm text-ink-3">No 3D model yet.</p>}
+          {lastUploadInfo?.syncStatus && (
+            <p className="mt-1 text-[11px] text-ink-3">
+              Shop PC sync: <span className="font-mono text-ink-2">{lastUploadInfo.syncStatus}</span>
+              {lastUploadInfo.verified && lastUploadInfo.sha256 ? ` · SHA-256 verified (${lastUploadInfo.sha256.slice(0, 8)}…)` : ""}
+            </p>
+          )}
         </div>
         <Button size="sm" icon={busy ? Loader2 : Upload} disabled={disabled || busy || !sigmaId} onClick={() => input.current?.click()}>{value?.glbUrl ? "Replace .glb" : "Upload .glb"}</Button>
         {value?.glbUrl && <Button size="sm" variant="ghost" icon={Trash2} disabled={disabled || busy} onClick={remove}>Remove</Button>}
@@ -860,7 +884,7 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Button size="sm" variant="ghost" icon={Plus} onClick={() => setColour(i, { images: [...c.images, { src: "", label: "", fit: false }] })}>Add photo path</Button>
                       {!readOnly && photosPath && (
-                        <div className="w-60"><ImageUploader value={[]} multiple max={12} label="Upload photos" uploadPath={photosPath} onChange={(urls) => setColour(i, { images: [...c.images, ...urls.map((src) => ({ src, label: "", fit: false }))] })} /></div>
+                        <div className="w-60"><ImageUploader value={[]} multiple max={12} label="Upload photos" uploadPath={photosPath} sigmaId={sigmaId} onChange={(urls) => setColour(i, { images: [...c.images, ...urls.map((src) => ({ src, label: "", fit: false }))] })} /></div>
                       )}
                     </div>
                   </div>
@@ -870,9 +894,9 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
-            <PathOrUpload label="Card photo" error={errors["images.card"]} uploadPath={photosPath} disabled={readOnly} value={form.images.card} onChange={(card) => set({ images: { ...form.images, card } })} />
-            <PathOrUpload label="Detail photo" error={errors["images.detail"]} uploadPath={photosPath} disabled={readOnly} value={form.images.detail} onChange={(detail) => set({ images: { ...form.images, detail } })} />
-            <PathOrUpload label="Rail cut-out (transparent)" error={errors["images.railCutout"]} uploadPath={photosPath} disabled={readOnly} value={form.images.railCutout} onChange={(railCutout) => set({ images: { ...form.images, railCutout } })} />
+            <PathOrUpload label="Card photo" error={errors["images.card"]} uploadPath={photosPath} sigmaId={sigmaId} disabled={readOnly} value={form.images.card} onChange={(card) => set({ images: { ...form.images, card } })} />
+            <PathOrUpload label="Detail photo" error={errors["images.detail"]} uploadPath={photosPath} sigmaId={sigmaId} disabled={readOnly} value={form.images.detail} onChange={(detail) => set({ images: { ...form.images, detail } })} />
+            <PathOrUpload label="Rail cut-out (transparent)" error={errors["images.railCutout"]} uploadPath={photosPath} sigmaId={sigmaId} disabled={readOnly} value={form.images.railCutout} onChange={(railCutout) => set({ images: { ...form.images, railCutout } })} />
           </div>
 
           <Field label="Additional gallery images" error={errors["images.gallery"]} hint={`Saved under /assets/products/${sigmaId || "<SigmaID>"}/.`}>
@@ -885,7 +909,7 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
                 </div>
               ))}
               {!readOnly && photosPath && form.images.gallery.length < 12 && (
-                <ImageUploader value={[]} multiple max={12 - form.images.gallery.length} uploadPath={photosPath} onChange={(urls) => set({ images: { ...form.images, gallery: [...form.images.gallery, ...urls] } })} label="Upload gallery images" />
+                <ImageUploader value={[]} multiple max={12 - form.images.gallery.length} uploadPath={photosPath} sigmaId={sigmaId} onChange={(urls) => set({ images: { ...form.images, gallery: [...form.images.gallery, ...urls] } })} label="Upload gallery images" />
               )}
             </div>
           </Field>
