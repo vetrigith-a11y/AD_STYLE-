@@ -8,7 +8,7 @@ import {
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { ORDER_STATUSES, PAYMENT_STATUSES } from "../lib/constants.js";
-import { dateTime, money, num, titleCase } from "../lib/format.js";
+import { dateTime, money, num, PAYMENT_METHOD_LABELS, titleCase } from "../lib/format.js";
 import { useApi, useSearchFilter, useUrlFilters } from "../lib/hooks.js";
 import { useToast } from "../lib/toast.jsx";
 
@@ -105,6 +105,9 @@ export default function Orders() {
                     <Td>
                       <p className="max-w-44 truncate text-ink">{order.customerSnapshot.name}</p>
                       <p className="max-w-44 truncate text-xs text-ink-3">{order.customerSnapshot.email}</p>
+                      {order.shippingAddress?.city && (
+                        <p className="max-w-44 truncate text-[11px] text-ink-3">{order.shippingAddress.city}{order.shippingAddress.postalCode ? ` · ${order.shippingAddress.postalCode}` : ""}</p>
+                      )}
                     </Td>
                     <Td className="max-w-56">
                       <p className="truncate">{order.items[0]?.name} <span className="text-ink-3">({order.items[0]?.size})</span></p>
@@ -112,7 +115,13 @@ export default function Orders() {
                     </Td>
                     <Td className="whitespace-nowrap">{dateTime(order.createdAt)}</Td>
                     <Td align="right" className="font-semibold text-ink tabular-nums">{money(order.total)}</Td>
-                    <Td><StatusBadge status={order.payment.status} /></Td>
+                    <Td>
+                      <StatusBadge status={order.payment.status} />
+                      <p className="mt-1 text-[11px] text-ink-3">
+                        {PAYMENT_METHOD_LABELS[order.payment.method] || titleCase(order.payment.method)}
+                        {order.payment.details?.vpa ? ` · ${order.payment.details.vpa}` : ""}
+                      </p>
+                    </Td>
                     <Td><StatusBadge status={order.status} /></Td>
                     <Td align="right"><Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); navigate(`/orders/${order._id}`); }}>View details</Button></Td>
                   </Tr>

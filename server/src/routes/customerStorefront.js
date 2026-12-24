@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -9,8 +10,17 @@ import { customerCommerceSqlEnabled } from "../config/customerCommerce.js";
 import { clearCustomerSession, issueCustomerSession, requireCustomer, CUSTOMER_SESSION_COOKIE, customerCookieOptions } from "../middleware/customerAuth.js";
 import { validate } from "../middleware/validate.js";
 import Customer from "../models/Customer.js";
-import { asyncHandler } from "../utils/http.js";
+import { asyncHandler, HttpError } from "../utils/http.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import {
+  captureRazorpayPayment,
+  createRazorpayOrder,
+  extractSafePaymentDetails,
+  fetchRazorpayPayment,
+  getRazorpayConfig,
+  verifyRazorpayCheckoutSignature,
+  verifyRazorpayWebhookSignature,
+} from "../services/razorpay.js";
 
 const router = Router();
 const sqlCommerceEnabled = customerCommerceSqlEnabled();
@@ -206,28 +216,301 @@ router.post("/cart/merge", requireCustomer, validate(z.object({ items: guestCart
   res.json({ items });
 }));
 
-router.post("/payments/orders", requireCustomer, customerRateLimit(10), (_req, res) => {
-  const enabled = sqlCommerceEnabled;
-  return sqlCommerceUnavailable(
-    res,
-    enabled ? "SQL_CHECKOUT_NOT_READY" : "COMMERCE_SQL_DISABLED",
-    enabled
-      ? "SQL order creation is prepared, but the payment-provider handoff is not integrated."
-      : "Checkout is unavailable until SQL commerce is enabled.",
-  );
+const shippingAddressInput = z.object({
+  fullName: z.string().trim().min(2, "Enter the recipient's name.").max(120),
+  phone: z.string().trim().regex(/^[+\d][\d\s-]{6,18}$/, "Enter a valid phone number."),
+  line1: z.string().trim().min(3, "Enter the delivery address.").max(200),
+  line2: z.string().trim().max(200).optional().default(""),
+  city: z.string().trim().min(2, "Enter the city.").max(80),
+  state: z.string().trim().min(2, "Enter the state.").max(80),
+  postalCode: z.string().trim().regex(/^[A-Za-z0-9 -]{3,10}$/, "Enter a valid PIN code."),
+  country: z.string().trim().max(60).optional().default("India"),
 });
 
-router.post("/payments/verify", requireCustomer, (_req, res) => {
-  return sqlCommerceUnavailable(res, "SQL_PAYMENT_NOT_READY", "SQL payment verification is not ready.");
-});
+function requireOnlinePayments(res) {
+  if (!sqlCommerceEnabled) {
+    sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
+    return null;
+  }
+  const rzp = getRazorpayConfig();
+  if (!rzp.onlinePaymentsAvailable) {
+    sqlCommerceUnavailable(
+      res,
+      "ONLINE_PAYMENTS_DISABLED",
+      "Online payments are not enabled yet. Configure Razorpay keys and ONLINE_PAYMENTS_ENABLED=true on the server.",
+    );
+    return null;
+  }
+  return rzp;
+}
 
-router.post("/payments/cancel", requireCustomer, (_req, res) => {
-  return sqlCommerceUnavailable(res, "SQL_PAYMENT_NOT_READY", "SQL payment cancellation is not ready.");
-});
+function toPaise(amountInr) {
+  return Math.round((Number(amountInr) + Number.EPSILON) * 100);
+}
 
-router.post("/payments/webhook", (_req, res) => {
-  return sqlCommerceUnavailable(res, "SQL_PAYMENT_NOT_READY", "SQL payment webhooks are not ready.");
-});
+function ensureSqlCommerceReady(_req, res, next) {
+  if (!sqlCommerceEnabled) {
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
+  }
+  return next();
+}
+
+function ensureOnlinePaymentsReady(req, res, next) {
+  const rzp = requireOnlinePayments(res);
+  if (!rzp) return undefined;
+  req.razorpayConfig = rzp;
+  return next();
+}
+
+router.post("/payments/orders", requireCustomer, customerRateLimit(15), ensureOnlinePaymentsReady, validate(z.object({
+  items: guestCartInput.min(1, "Your bag is empty."),
+  shippingAddress: shippingAddressInput,
+  notes: z.string().trim().max(1000).optional().default(""),
+})), asyncHandler(async (req, res) => {
+  const rzp = req.razorpayConfig;
+
+  const { order, reservationExpiresAt } = await customerCommerceSql.createCustomerOrder({
+    customer: {
+      id: String(req.customer._id),
+      name: req.body.shippingAddress.fullName || req.customer.name,
+      email: req.customer.email,
+      phone: req.body.shippingAddress.phone,
+    },
+    items: req.body.items,
+    shippingAddress: req.body.shippingAddress,
+    testMode: rzp.testMode === true,
+    notes: req.body.notes,
+  });
+
+  let providerOrder;
+  try {
+    providerOrder = await createRazorpayOrder({
+      amountPaise: toPaise(order.total),
+      currency: order.currency || "INR",
+      receipt: order.orderNumber,
+      notes: {
+        orderId: order.orderId,
+        orderNumber: order.orderNumber,
+        customerEmail: req.customer.email,
+        city: req.body.shippingAddress.city,
+      },
+    });
+  } catch (error) {
+    await customerCommerceSql.cancelPendingPayment(order.orderId, "provider_order_failed").catch(() => {});
+    throw new HttpError(502, error?.message || "Could not start payment with Razorpay. Please try again.");
+  }
+
+  await customerCommerceSql.attachProviderOrder({
+    orderId: order.orderId,
+    paymentTransactionId: order.currentPaymentTransactionId,
+    provider: "razorpay",
+    providerOrderId: providerOrder.id,
+  });
+
+  return res.status(201).json({
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    subtotal: order.subtotal,
+    shippingFee: order.shippingFee,
+    total: order.total,
+    amount: toPaise(order.total),
+    currency: order.currency || "INR",
+    keyId: rzp.keyId,
+    providerOrderId: providerOrder.id,
+    testMode: rzp.testMode === true,
+    reservationExpiresAt,
+    shippingAddress: order.shippingAddress,
+  });
+}));
+
+router.post("/payments/verify", requireCustomer, customerRateLimit(25), ensureOnlinePaymentsReady, validate(z.object({
+  razorpay_order_id: z.string().trim().min(5).max(100),
+  razorpay_payment_id: z.string().trim().min(5).max(100),
+  razorpay_signature: z.string().trim().min(10).max(200),
+})), asyncHandler(async (req, res) => {
+  const rzp = req.razorpayConfig;
+
+  const { razorpay_order_id: providerOrderId, razorpay_payment_id: providerPaymentId, razorpay_signature: signature } = req.body;
+  const attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
+  if (!attempt || attempt.customerId !== String(req.customer._id)) {
+    return res.status(404).json({ error: "Payment order was not found." });
+  }
+
+  if (!verifyRazorpayCheckoutSignature({ orderId: providerOrderId, paymentId: providerPaymentId, signature })) {
+    return res.status(400).json({ error: "Payment signature verification failed." });
+  }
+
+  let providerPayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
+  const expectedPaise = toPaise(attempt.total);
+  if (providerPayment.order_id && providerPayment.order_id !== providerOrderId) {
+    return res.status(409).json({ error: "Payment does not belong to this order." });
+  }
+  if (Number(providerPayment.amount) !== expectedPaise || String(providerPayment.currency || "").toUpperCase() !== attempt.currency) {
+    return res.status(409).json({ error: "Paid amount or currency does not match the order total." });
+  }
+  if (providerPayment.status === "authorized") {
+    providerPayment = await captureRazorpayPayment({
+      paymentId: providerPaymentId,
+      amountPaise: expectedPaise,
+      currency: attempt.currency,
+    });
+  }
+  if (providerPayment.status !== "captured") {
+    return res.status(409).json({ error: `Payment status is ${providerPayment.status || "unconfirmed"}. Please wait for confirmation.` });
+  }
+
+  const paymentDetails = extractSafePaymentDetails(providerPayment);
+  const applied = await customerCommerceSql.applyProviderPaymentResult({
+    orderId: attempt.orderId,
+    paymentTransactionId: attempt.paymentTransactionId,
+    provider: "razorpay",
+    providerOrderId,
+    providerPaymentId,
+    status: "paid",
+    amount: attempt.total,
+    currency: attempt.currency,
+    paymentMethod: paymentDetails.method,
+    paymentDetails,
+  });
+
+  if (paymentDetails.contact && !req.customer.phone) {
+    req.customer.phone = String(paymentDetails.contact).slice(0, 20);
+    await req.customer.save().catch(() => {});
+  }
+
+  const customerOrder = await customerCommerceSql.getOwnedOrder(req.customer._id, attempt.orderId);
+  return res.json({
+    ok: true,
+    duplicate: applied.duplicate,
+    requiresManualRefund: applied.requiresManualRefund,
+    order: customerOrder,
+  });
+}));
+
+router.post("/payments/cancel", requireCustomer, customerRateLimit(20), ensureSqlCommerceReady, validate(z.object({
+  providerOrderId: z.string().trim().min(5).max(100),
+  reason: z.string().trim().max(40).optional().default("customer_cancelled"),
+})), asyncHandler(async (req, res) => {
+  const attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", req.body.providerOrderId);
+  if (!attempt || attempt.customerId !== String(req.customer._id)) {
+    return res.status(404).json({ error: "Payment order was not found." });
+  }
+  if (attempt.paymentStatus !== "pending" || attempt.orderStatus !== "pending") {
+    return res.json({ ok: true, released: 0, status: attempt.paymentStatus });
+  }
+  const safeReason = String(req.body.reason || "customer_cancelled").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "customer_cancelled";
+  const released = await customerCommerceSql.cancelPendingPayment(attempt.orderId, safeReason);
+  return res.json({ ok: true, released });
+}));
+
+router.post("/payments/webhook", asyncHandler(async (req, res) => {
+  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "SQL commerce is disabled.");
+  const signature = req.get("x-razorpay-signature") || "";
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}), "utf8");
+  if (!verifyRazorpayWebhookSignature({ rawBody, signature })) {
+    return res.status(400).json({ error: "Invalid webhook signature." });
+  }
+
+  let eventPayload;
+  try {
+    eventPayload = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return res.status(400).json({ error: "Invalid webhook JSON payload." });
+  }
+
+  const eventType = String(eventPayload?.event || "").trim().slice(0, 100);
+  const paymentEntity = eventPayload?.payload?.payment?.entity || null;
+  const orderEntity = eventPayload?.payload?.order?.entity || null;
+  const eventId = String(
+    req.get("x-razorpay-event-id")
+      || `${eventType}:${paymentEntity?.id || orderEntity?.id || crypto.createHash("sha256").update(rawBody).digest("hex").slice(0, 24)}`,
+  ).slice(0, 150);
+  const payloadSha256 = crypto.createHash("sha256").update(rawBody).digest("hex");
+
+  const providerOrderId = String(paymentEntity?.order_id || orderEntity?.id || "").trim();
+  const providerPaymentId = String(paymentEntity?.id || "").trim();
+
+  let attempt = null;
+  if (providerOrderId) attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
+  if (!attempt && providerPaymentId) attempt = await customerCommerceSql.findPaymentByProviderPaymentId("razorpay", providerPaymentId);
+
+  const accepted = await customerCommerceSql.acceptPaymentWebhook({
+    provider: "razorpay",
+    eventId,
+    eventType,
+    payloadSha256,
+    orderId: attempt?.orderId || null,
+    paymentTransactionId: attempt?.paymentTransactionId || null,
+  });
+  if (accepted.duplicate) return res.json({ ok: true, duplicate: true });
+
+  try {
+    if (!attempt) {
+      await customerCommerceSql.finishPaymentWebhook({
+        provider: "razorpay",
+        eventId,
+        payloadSha256,
+        state: "rejected",
+        failureCode: "order_not_found",
+      });
+      return res.json({ ok: true, ignored: true });
+    }
+
+    if (eventType === "payment.captured" || eventType === "order.paid") {
+      let authoritativePayment = paymentEntity;
+      if (!authoritativePayment && providerPaymentId) {
+        authoritativePayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
+      }
+      const details = extractSafePaymentDetails(authoritativePayment);
+      await customerCommerceSql.applyProviderPaymentResult({
+        orderId: attempt.orderId,
+        paymentTransactionId: attempt.paymentTransactionId,
+        provider: "razorpay",
+        providerOrderId: providerOrderId || attempt.providerOrderId || null,
+        providerPaymentId: providerPaymentId || authoritativePayment?.id || null,
+        status: "paid",
+        amount: attempt.total,
+        currency: attempt.currency,
+        paymentMethod: details.method,
+        paymentDetails: details,
+      });
+    } else if (eventType === "payment.failed") {
+      const details = extractSafePaymentDetails(paymentEntity);
+      const failureCode = String(paymentEntity?.error_code || "provider_failed").slice(0, 80);
+      await customerCommerceSql.applyProviderPaymentResult({
+        orderId: attempt.orderId,
+        paymentTransactionId: attempt.paymentTransactionId,
+        provider: "razorpay",
+        providerOrderId: providerOrderId || attempt.providerOrderId || null,
+        providerPaymentId: providerPaymentId || null,
+        status: "failed",
+        amount: attempt.total,
+        currency: attempt.currency,
+        failureCode,
+        paymentMethod: details.method,
+        paymentDetails: details,
+      });
+    }
+
+    await customerCommerceSql.finishPaymentWebhook({
+      provider: "razorpay",
+      eventId,
+      payloadSha256,
+      state: "processed",
+    });
+    return res.json({ ok: true });
+  } catch (error) {
+    await customerCommerceSql.finishPaymentWebhook({
+      provider: "razorpay",
+      eventId,
+      payloadSha256,
+      state: "retryable",
+      failureCode: String(error?.code || "processing_error").slice(0, 80),
+      retryAt: new Date(Date.now() + 5 * 60_000),
+    }).catch(() => {});
+    throw error;
+  }
+}));
 
 router.get("/orders", requireCustomer, asyncHandler(async (req, res) => {
   if (sqlCommerceEnabled) {
@@ -255,9 +538,13 @@ router.post("/auth/profile", requireCustomer, validate(z.object({
 router.get("/checkout/config", asyncHandler(async (_req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
   const settings = await customerCommerceSql.getCheckoutSettings();
+  const rzp = getRazorpayConfig();
   res.json({
-    onlinePaymentsAvailable: false,
-    testMode: null,
+    onlinePaymentsAvailable: rzp.onlinePaymentsAvailable,
+    testMode: rzp.testMode,
+    provider: "razorpay",
+    currency: "INR",
+    methods: ["upi", "card", "netbanking", "wallet"],
     shippingFee: settings.shippingFee,
     freeShippingThreshold: settings.freeShippingThreshold,
   });

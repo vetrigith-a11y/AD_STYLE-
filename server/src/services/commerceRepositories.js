@@ -292,7 +292,22 @@ const ORDER_COLUMNS = `o.OrderId, o.OrderNumber, o.CustomerId, o.CustomerName, o
     WHERE r.OrderId = o.OrderId AND r.ReservationState = N'committed'
   ) THEN 1 ELSE 0 END) AS InventoryCommitted`;
 
+function extractPaymentDetailsFromHistory(history) {
+  if (!Array.isArray(history)) return null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (entry?.paymentDetails && typeof entry.paymentDetails === "object" && !Array.isArray(entry.paymentDetails)) {
+      return entry.paymentDetails;
+    }
+  }
+  return null;
+}
+
 function hydrateOrder(row) {
+  const statusHistory = parseJson(row.StatusHistoryJson, "order status history", []);
+  const columnDetails = row.PaymentDetailsJson
+    ? parseJson(row.PaymentDetailsJson, "payment details", null)
+    : null;
   return {
     orderId: row.OrderId,
     orderNumber: row.OrderNumber,
@@ -315,10 +330,11 @@ function hydrateOrder(row) {
     paymentProvider: row.PaymentProvider || "",
     providerOrderId: row.ProviderOrderId || "",
     providerPaymentId: row.ProviderPaymentId || "",
+    paymentDetails: columnDetails || extractPaymentDetailsFromHistory(statusHistory),
     paidAt: row.PaidAt,
     shippingAddress: parseJson(row.ShippingAddressJson, "shipping address", {}),
     status: row.Status,
-    statusHistory: parseJson(row.StatusHistoryJson, "order status history", []),
+    statusHistory,
     shipping: parseJson(row.ShippingJson, "shipping", {}),
     cancelReason: row.CancelReason,
     testMode: Boolean(row.TestMode),
@@ -353,6 +369,19 @@ function hydrateOrderItem(row) {
 
 export function createCommerceRepositories({ getPool = getCommercePool, driver = sql } = {}) {
   const transactions = createTransactionManager({ getPool, driver });
+  let paymentDetailsColPromise = null;
+
+  async function hasPaymentDetailsColumn(runner) {
+    if (!paymentDetailsColPromise) {
+      paymentDetailsColPromise = query(runner, driver, "SELECT COL_LENGTH(N'dbo.PaymentTransactions', N'PaymentDetailsJson') AS Len;")
+        .then((res) => res.recordset?.[0]?.Len != null)
+        .catch(() => {
+          paymentDetailsColPromise = null;
+          return false;
+        });
+    }
+    return paymentDetailsColPromise;
+  }
 
   async function resolveCheckoutItems(items, runner) {
     const options = normalizeCheckoutOptions(items);
@@ -1923,8 +1952,10 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     async listForOrder(orderId, { transaction } = {}) {
       const id = requireObjectId(orderId, "Order ID");
       const runner = transaction || await getPool();
+      const withDetails = await hasPaymentDetailsColumn(runner);
       const result = await query(runner, driver, `SELECT PaymentTransactionId, OrderId, AttemptNo, Provider,
-          ProviderOrderId, ProviderPaymentId, IdempotencyKey, Status, Amount, Currency, FailureCode, CreatedAt, UpdatedAt
+          ProviderOrderId, ProviderPaymentId, IdempotencyKey, Status, Amount, Currency, FailureCode,
+          ${withDetails ? "PaymentDetailsJson," : ""} CreatedAt, UpdatedAt
         FROM dbo.PaymentTransactions WHERE OrderId = @orderId ORDER BY AttemptNo DESC;`, {
         orderId: [driver.Char(24), id],
       });
@@ -1940,9 +1971,106 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         amount: Number(row.Amount),
         currency: row.Currency,
         failureCode: row.FailureCode,
+        paymentDetails: withDetails && row.PaymentDetailsJson
+          ? parseJson(row.PaymentDetailsJson, "payment details", null)
+          : null,
         createdAt: row.CreatedAt,
         updatedAt: row.UpdatedAt,
       }));
+    },
+
+    async attachProviderOrder({ orderId, paymentTransactionId, provider, providerOrderId }) {
+      const id = requireObjectId(orderId, "Order ID");
+      const attemptId = requireInteger(paymentTransactionId, "Payment transaction ID", { min: 1 });
+      const normalizedProvider = requireText(provider, "Payment provider", 32);
+      const externalOrderId = requireText(providerOrderId, "Provider order ID", 100);
+      return transactions.run(async (tx) => {
+        const result = await query(tx, driver, `UPDATE dbo.PaymentTransactions
+          SET Provider = @provider, ProviderOrderId = @providerOrderId,
+              Status = CASE WHEN Status = N'created' THEN N'pending' ELSE Status END,
+              UpdatedAt = SYSUTCDATETIME()
+          OUTPUT INSERTED.PaymentTransactionId
+          WHERE PaymentTransactionId = @paymentTransactionId AND OrderId = @orderId
+            AND (Provider = N'unassigned' OR Provider = @provider)
+            AND (ProviderOrderId IS NULL OR ProviderOrderId = @providerOrderId);`, {
+          orderId: [driver.Char(24), id],
+          paymentTransactionId: [driver.BigInt, attemptId],
+          provider: [driver.NVarChar(32), normalizedProvider],
+          providerOrderId: [driver.NVarChar(100), externalOrderId],
+        });
+        if (result.recordset?.length !== 1) {
+          throw commerceError("COMMERCE_PAYMENT_PROVIDER_ID_MISMATCH", "Could not attach provider order to payment attempt.");
+        }
+        return { orderId: id, paymentTransactionId: attemptId, provider: normalizedProvider, providerOrderId: externalOrderId };
+      });
+    },
+
+    async findByProviderOrderId(provider, providerOrderId) {
+      const normalizedProvider = requireText(provider, "Payment provider", 32);
+      const externalOrderId = requireText(providerOrderId, "Provider order ID", 100);
+      const runner = await getPool();
+      const result = await query(runner, driver, `SELECT TOP (1)
+          t.PaymentTransactionId, t.OrderId, t.Provider, t.ProviderOrderId, t.ProviderPaymentId,
+          t.Status, t.Amount, t.Currency, o.CustomerId, o.OrderNumber, o.PaymentStatus, o.Status AS OrderStatus,
+          o.Total, o.Currency AS OrderCurrency
+        FROM dbo.PaymentTransactions AS t
+        INNER JOIN dbo.Orders AS o ON o.OrderId = t.OrderId
+        WHERE t.Provider = @provider AND t.ProviderOrderId = @providerOrderId;`, {
+        provider: [driver.NVarChar(32), normalizedProvider],
+        providerOrderId: [driver.NVarChar(100), externalOrderId],
+      });
+      const row = result.recordset?.[0];
+      if (!row) return null;
+      return {
+        paymentTransactionId: Number(row.PaymentTransactionId),
+        orderId: row.OrderId,
+        orderNumber: row.OrderNumber,
+        customerId: row.CustomerId,
+        provider: row.Provider,
+        providerOrderId: row.ProviderOrderId,
+        providerPaymentId: row.ProviderPaymentId || "",
+        status: row.Status,
+        paymentStatus: row.PaymentStatus,
+        orderStatus: row.OrderStatus,
+        amount: Number(row.Amount),
+        currency: row.Currency,
+        total: Number(row.Total),
+        orderCurrency: row.OrderCurrency,
+      };
+    },
+
+    async findByProviderPaymentId(provider, providerPaymentId) {
+      const normalizedProvider = requireText(provider, "Payment provider", 32);
+      const externalPaymentId = requireText(providerPaymentId, "Provider payment ID", 100);
+      const runner = await getPool();
+      const result = await query(runner, driver, `SELECT TOP (1)
+          t.PaymentTransactionId, t.OrderId, t.Provider, t.ProviderOrderId, t.ProviderPaymentId,
+          t.Status, t.Amount, t.Currency, o.CustomerId, o.OrderNumber, o.PaymentStatus, o.Status AS OrderStatus,
+          o.Total, o.Currency AS OrderCurrency
+        FROM dbo.PaymentTransactions AS t
+        INNER JOIN dbo.Orders AS o ON o.OrderId = t.OrderId
+        WHERE t.Provider = @provider AND t.ProviderPaymentId = @providerPaymentId;`, {
+        provider: [driver.NVarChar(32), normalizedProvider],
+        providerPaymentId: [driver.NVarChar(100), externalPaymentId],
+      });
+      const row = result.recordset?.[0];
+      if (!row) return null;
+      return {
+        paymentTransactionId: Number(row.PaymentTransactionId),
+        orderId: row.OrderId,
+        orderNumber: row.OrderNumber,
+        customerId: row.CustomerId,
+        provider: row.Provider,
+        providerOrderId: row.ProviderOrderId || "",
+        providerPaymentId: row.ProviderPaymentId,
+        status: row.Status,
+        paymentStatus: row.PaymentStatus,
+        orderStatus: row.OrderStatus,
+        amount: Number(row.Amount),
+        currency: row.Currency,
+        total: Number(row.Total),
+        orderCurrency: row.OrderCurrency,
+      };
     },
 
     async applyProviderResult({
@@ -1955,6 +2083,8 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       amount,
       currency,
       failureCode = "",
+      paymentMethod = null,
+      paymentDetails = null,
     }) {
       const id = requireObjectId(orderId, "Order ID");
       const attemptId = requireInteger(paymentTransactionId, "Payment transaction ID", { min: 1 });
@@ -2010,10 +2140,19 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           throw commerceError("COMMERCE_PAYMENT_RESULT_CONFLICT", `A ${attempt.Status} payment attempt cannot transition to ${status}.`);
         }
         const now = new Date();
+        const withDetails = await hasPaymentDetailsColumn(tx);
+        const safeDetails = paymentDetails && typeof paymentDetails === "object" && !Array.isArray(paymentDetails)
+          ? paymentDetails
+          : null;
+        const normalizedMethod = paymentMethod && PAYMENT_METHODS.has(paymentMethod)
+          ? paymentMethod
+          : null;
         await query(tx, driver, `UPDATE dbo.PaymentTransactions
           SET Provider = @provider, ProviderOrderId = COALESCE(@providerOrderId, ProviderOrderId),
               ProviderPaymentId = COALESCE(@providerPaymentId, ProviderPaymentId), Status = @status,
-              FailureCode = @failureCode, UpdatedAt = @now
+              FailureCode = @failureCode,
+              ${withDetails && safeDetails ? "PaymentDetailsJson = @paymentDetailsJson," : ""}
+              UpdatedAt = @now
           WHERE PaymentTransactionId = @paymentTransactionId AND OrderId = @orderId;`, {
           paymentTransactionId: [driver.BigInt, attemptId],
           orderId: [driver.Char(24), id],
@@ -2022,6 +2161,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           providerPaymentId: [driver.NVarChar(100), externalPaymentId],
           status: [driver.NVarChar(20), status],
           failureCode: [driver.NVarChar(80), failure],
+          ...(withDetails && safeDetails ? { paymentDetailsJson: [driver.NVarChar(driver.MAX), JSON.stringify(safeDetails)] } : {}),
           now: [driver.DateTime2(3), now],
         });
 
@@ -2131,9 +2271,12 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           note: paymentNote,
           by: "Payment provider",
           at: now,
+          ...(safeDetails ? { paymentDetails: safeDetails } : {}),
         };
         await query(tx, driver, `UPDATE dbo.Orders
-          SET Status = @status, PaymentStatus = @paymentStatus, PaidAt = @paidAt, UpdatedAt = @now,
+          SET Status = @status, PaymentStatus = @paymentStatus,
+              PaymentMethod = COALESCE(@paymentMethod, PaymentMethod),
+              PaidAt = @paidAt, UpdatedAt = @now,
               CancelReason = CASE WHEN @requiresRefund = 1 AND Status = N'pending'
                 THEN N'Payment arrived after reservation expiry.' ELSE CancelReason END,
               StatusHistoryJson = JSON_MODIFY(StatusHistoryJson, 'append $', JSON_QUERY(@history))
@@ -2141,6 +2284,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           orderId: [driver.Char(24), id],
           status: [driver.NVarChar(20), nextOrderStatus],
           paymentStatus: [driver.NVarChar(20), status],
+          paymentMethod: [driver.NVarChar(20), normalizedMethod],
           paidAt: [driver.DateTime2(3), status === "paid" ? now : order.paidAt],
           now: [driver.DateTime2(3), now],
           requiresRefund: [driver.Bit, requiresManualRefund],
@@ -2359,6 +2503,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       readLiveStock,
       reservationExpiresAt,
       testMode = false,
+      notes = "",
     }) {
       const customerId = requireObjectId(customer?.id || customer?._id, "Customer ID");
       const customerName = requireText(customer?.name, "Customer name", 120);
@@ -2417,7 +2562,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           shipping: {},
           testMode: testMode === true,
           source: "storefront",
-          notes: "",
+          notes: String(notes || "").trim().slice(0, 1000),
         };
         await orders.createWithItems(orderInput, resolved, { transaction: tx });
         const paymentTransactionId = await insertPaymentAttempt(tx, orderId, {

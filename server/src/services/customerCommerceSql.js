@@ -51,6 +51,7 @@ export function createCustomerCommerceSqlService({
         transactionId: order.providerPaymentId || "",
         provider: order.paymentProvider || "",
         providerOrderId: order.providerOrderId || "",
+        details: order.paymentDetails || null,
         paidAt: order.paidAt,
       },
       shippingAddress: order.shippingAddress,
@@ -122,6 +123,7 @@ export function createCustomerCommerceSqlService({
         transactionId: order.providerPaymentId || "",
         provider: order.paymentProvider || "",
         providerOrderId: order.providerOrderId || "",
+        details: order.paymentDetails || null,
         paidAt: order.paidAt,
       },
       shippingAddress: order.shippingAddress,
@@ -219,7 +221,7 @@ export function createCustomerCommerceSqlService({
       ));
     },
 
-    async createCustomerOrder({ customer, items, shippingAddress, testMode = false }) {
+    async createCustomerOrder({ customer, items, shippingAddress, testMode = false, notes = "" }) {
       try {
         const reservationExpiresAt = new Date(Date.now() + reservationMinutes * 60_000);
         return await repositories.checkout.createCustomerOrder({
@@ -229,6 +231,7 @@ export function createCustomerCommerceSqlService({
           readLiveStock: readSigmaStock,
           reservationExpiresAt,
           testMode,
+          notes,
         });
       } catch (error) {
         translateCheckoutError(error);
@@ -257,7 +260,12 @@ export function createCustomerCommerceSqlService({
 
     async getAdminOrder(orderId) {
       const order = await repositories.orders.getById(orderId);
-      return order ? toAdminOrder(order) : null;
+      if (!order) return null;
+      const mapped = toAdminOrder(order);
+      if (typeof repositories.payments?.listForOrder === "function") {
+        mapped.payment.attempts = await repositories.payments.listForOrder(orderId);
+      }
+      return mapped;
     },
 
     async updateAdminOrderStatus(orderId, input, actor) {
@@ -272,6 +280,22 @@ export function createCustomerCommerceSqlService({
         const order = await repositories.orders.updatePayment(orderId, input, { by: actor });
         return order ? toAdminOrder(order) : null;
       });
+    },
+
+    attachProviderOrder(input) {
+      return runAdminOperation(() => repositories.payments.attachProviderOrder(input));
+    },
+
+    findPaymentByProviderOrderId(provider, providerOrderId) {
+      return repositories.payments.findByProviderOrderId(provider, providerOrderId);
+    },
+
+    findPaymentByProviderPaymentId(provider, providerPaymentId) {
+      return repositories.payments.findByProviderPaymentId(provider, providerPaymentId);
+    },
+
+    cancelPendingPayment(orderId, reason = "customer_cancelled") {
+      return runAdminOperation(() => repositories.reservations.releaseForUnpaidOrder(orderId, reason));
     },
 
     applyProviderPaymentResult(input) {
@@ -354,8 +378,19 @@ export function createCustomerCommerceSqlService({
       }
     },
 
-    getCheckoutSettings() {
-      return repositories.settings.getCheckout();
+    async getCheckoutSettings() {
+      try {
+        return await repositories.settings.getCheckout();
+      } catch (error) {
+        if (error?.code === "COMMERCE_SETTINGS_MISSING" && typeof repositories.settings.getStore === "function") {
+          const store = await repositories.settings.getStore();
+          return {
+            shippingFee: Number(store?.shippingFee || 0),
+            freeShippingThreshold: Number(store?.freeShippingThreshold || 0),
+          };
+        }
+        throw error;
+      }
     },
 
     getStoreSettings() {

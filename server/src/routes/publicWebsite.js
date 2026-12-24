@@ -117,6 +117,21 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
       const candidates = [webpSource, source].flatMap((p) => assetCandidateUrls(p));
       const streamed = await streamRemoteAsset(res, candidates, { cacheControl: "public, max-age=3600", timeoutMs: 15000 });
       if (streamed) return undefined;
+      // Fallback: if this legacy hash path is missing everywhere, serve an allowlisted R2 image
+      // belonging to the exact same product so old cached/SQL slots do not return 404 errors.
+      const sameProductR2 = [...new Set([
+        product.images?.card,
+        product.images?.detail,
+        ...(product.images?.gallery || []),
+        ...(product.colors || []).flatMap((colour) => (colour.images || []).map((image) => image.src)),
+      ].filter((src) => /^https:\/\//i.test(String(src || ""))))];
+      if (sameProductR2.length) {
+        const fallbackStreamed = await streamRemoteAsset(res, sameProductR2, {
+          cacheControl: "public, max-age=300",
+          timeoutMs: 15000,
+        });
+        if (fallbackStreamed) return undefined;
+      }
       return res.sendStatus(404);
     }
     res.set("Cache-Control", "public, max-age=3600");
