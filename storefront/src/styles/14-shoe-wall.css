@@ -312,4 +312,12 @@
   .si-hint::after{display:none}
   .si-skip{right:16px;bottom:14px}
 }
+/* dedicated /shoes page mode: homepage scroll skips shoes; clicking Shoes opens /shoes with the untouched shoe wall */
+body:not(.page-shoes) #sec-shoes{display:none!important}
+body.page-shoes{background:#14110e}
+body.page-shoes main#top>:not(#shops),
+body.page-shoes #shops>:not(#sec-shoes){display:none!important}
+body.page-shoes #sec-shoes{display:block!important;padding-top:calc(var(--nav) + env(safe-area-inset-top,0px))}
+body.page-shoes .nav>.brand{opacity:1}
+
 

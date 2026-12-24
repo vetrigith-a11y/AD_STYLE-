@@ -10,7 +10,7 @@ export default function Navbar() {
         <li><a href="#sec-tshirts" data-go="sec-tshirts">T-Shirts</a></li>
         <li><a href="#sec-pants" data-go="sec-pants">Trousers</a></li>
         <li><a href="#sec-jeans" data-go="sec-jeans">Jeans</a></li>
-        <li><a href="#sec-shoes" data-go="sec-shoes">Shoes</a></li>
+        <li><a href="/shoes" data-go="sec-shoes">Shoes</a></li>
         <li><a href="#st-app" data-go="st-app">3D Studio</a></li>
         <li><a href="#contact" data-go="contact">Contact</a></li>
         <li className="mobile-account"><button type="button" data-account-open>Sign in / Create account</button></li>
