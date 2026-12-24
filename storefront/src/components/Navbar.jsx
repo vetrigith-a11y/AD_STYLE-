@@ -34,7 +34,7 @@ export default function Navbar() {
         <i className="mdock-pill" id="mdock-pill" aria-hidden="true"></i>
         <a href="#hero" data-go="hero">Home</a>
         <a href="#sec-shirts" data-go="sec-shirts">Shirts</a>
-        <a href="#sec-tshirts" data-go="sec-tshirts">Tees</a>
+        <a href="#sec-tshirts" data-go="sec-tshirts">T-Shirt</a>
         <a href="#sec-pants" data-go="sec-pants">Trousers</a>
         <a href="#sec-jeans" data-go="sec-jeans">Jeans</a>
         <a href="/shoes" data-go="sec-shoes">Shoes</a>
