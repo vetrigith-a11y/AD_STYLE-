@@ -40,6 +40,7 @@ try{
   if(sv){
     Object.keys(sv.slot||{}).forEach(function(id){if(SLOTS.indexOf(sv.slot[id])>=0)slotHint[id]=sv.slot[id]});
     SLOTS.forEach(function(s){var id=sv.look&&sv.look[s];if(id&&ITEMS[id]&&slotOf(id)===s)look[s]=id});
+    if(look.outer&&look.top)look.top=null; /* never stack Shirt + T-shirt from an older saved look */
     Object.keys(sv.col||{}).forEach(function(id){var it=ITEMS[id];if(it&&it.cols[sv.col[id]])colOf[id]=sv.col[id]});
     Object.keys(sv.size||{}).forEach(function(id){var it=ITEMS[id];if(it&&sizesOf(it).indexOf(sv.size[id])>=0&&oosOf(it).indexOf(sv.size[id])<0)sizeOf[id]=sv.size[id]});
   }
@@ -101,7 +102,15 @@ function paintAll(){keepFocus(function(){paintTabs();paintGrid();paintDetail();p
 function repaint(){keepFocus(function(){paintGrid();paintDetail();paintFit()})}
 
 /* ---------- actions ---------- */
-function setLook(slot,id){look[slot]=id;saveLook()}
+/* Only one upper-body garment (Shirt OR T-shirt) may be worn at a time so meshes never overlap. */
+function setLook(slot,id){
+  look[slot]=id;
+  if(id){
+    if(slot==='outer')look.top=null;
+    else if(slot==='top')look.outer=null;
+  }
+  saveLook();
+}
 function wearToggle(id){
   var it=ITEMS[id],s=slotOf(id);focus=id;tab=it.cat;
   if(look[s]===id){setLook(s,null)}
@@ -761,7 +770,7 @@ E.sync=function(){
     getGarment(want).then(function(en){
       if(look[s]!==want||(E.worn[s]&&E.worn[s].id===want))return;
       var ms=modelSlot(want,en.slot);
-      if(ms!==s){slotHint[want]=ms;look[s]=null;look[ms]=want;saveLook();repaint();E.sync();return}
+      if(ms!==s){slotHint[want]=ms;look[s]=null;setLook(ms,want);repaint();E.sync();return}
       if(E.worn[s])removeGarment(E.worn[s]);
       if(en.roots)en.roots.forEach(function(root){root.bone.add(root.object)});
       else en.meshes.forEach(function(m){E.rig.add(m)});
