@@ -46,8 +46,22 @@ export default function ImageUploader({ value = [], onChange, multiple = true, m
       } else {
         uploaded = await api.upload(files, uploadPath);
       }
-      const urls = uploaded.map((file) => file.url);
-      onChange(multiple ? [...value, ...urls] : urls.slice(0, 1));
+      const dupCount = uploaded.filter((file) => file.duplicate || file.alreadyStored).length;
+      if (dupCount > 0) {
+        toast.info(dupCount === 1
+          ? "You already stored it."
+          : `${dupCount} duplicate file(s) skipped — you already stored them.`);
+      }
+      const urls = [...new Set(uploaded.map((file) => file.url))];
+      if (multiple) {
+        const merged = [...value];
+        for (const url of urls) {
+          if (!merged.includes(url)) merged.push(url);
+        }
+        onChange(merged);
+      } else {
+        onChange(urls.slice(0, 1));
+      }
     } catch (error) {
       toast.error(error);
     } finally {

@@ -395,10 +395,15 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
         verified: Boolean(res.file.verified),
         sha256: res.file.sha256 || null,
       } : null);
-      const syncNote = res.file.verified && res.file.syncStatus === "pending_shop_pc"
+      const isDuplicate = Boolean(res.alreadyStored || res.file?.duplicate);
+      const syncNote = !isDuplicate && res.file.verified && res.file.syncStatus === "pending_shop_pc"
         ? " Verified in R2 (Shop PC sync pending; safe to remove local temp copy)."
         : "";
-      toast.success((res.file.replaced ? "3D model replaced (old file moved to _deleted-files)." : `3D model saved as ${res.file.url}.`) + syncNote);
+      if (isDuplicate) {
+        toast.info(res.message || "You already stored it.");
+      } else {
+        toast.success((res.file.replaced ? "3D model replaced (old file moved to _deleted-files)." : `3D model saved as ${res.file.url}.`) + syncNote);
+      }
       reload();
       if (productId) onSaved?.();
     } catch (err) {
