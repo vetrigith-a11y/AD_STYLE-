@@ -53,6 +53,19 @@ export function initShoeWall(){
   setHint();
   sec.querySelectorAll('.sw-shoe img').forEach(function(im){im.addEventListener('error',function(){if(im.dataset.fb&&im.getAttribute('src')!==im.dataset.fb)im.src=im.dataset.fb})});
 
+  var initialShoeId='';try{initialShoeId=new URLSearchParams(window.location.search).get('item')||''}catch(_){}
+  var initialShoeIdx=initialShoeId?items.findIndex(function(x){return x.id===initialShoeId}):-1;
+  var introSeen=false;try{introSeen=window.sessionStorage.getItem('adsShoeIntroSeen')==='1'}catch(_){}
+  function markIntroSeen(){try{window.sessionStorage.setItem('adsShoeIntroSeen','1')}catch(_){}}
+  function setShoeQuery(id){
+    if(!/^\/shoes\/?$/i.test(window.location.pathname||''))return;
+    try{
+      var url=new URL(window.location.href);
+      if(id)url.searchParams.set('item',id);
+      else url.searchParams.delete('item');
+      window.history.replaceState(window.history.state||{page:'shoes'},'',url.pathname+url.search+url.hash);
+    }catch(_){}
+  }
   /* lights on, one pair at a time, when the wall comes into view */
   var lit=false;
   function lightsOn(){
@@ -490,6 +503,8 @@ export function initShoeWall(){
     }
     function open(k,srcImg){
       cur=(k+n)%n;size=null;opener=document.activeElement;from=srcImg||null;
+      markIntroSeen();
+      setShoeQuery(items[cur].id);
       fill();syncBag();
       pg.classList.remove('closing');pg.classList.add('on');pg.setAttribute('aria-hidden','false');pg.scrollTop=0;document.body.classList.add('lock');
       var src=rectOf(srcImg);
@@ -500,6 +515,7 @@ export function initShoeWall(){
     }
     function close(immediate){
       if(!pg.classList.contains('on'))return;stop3D();
+      setShoeQuery(null);
       var k=cur,dst=from&&document.querySelector('.sc-item[data-k="'+k+'"] img');
       var tgt=rectOf(dst);
       if(immediate)fin();
@@ -573,6 +589,7 @@ export function initShoeWall(){
     })();
     function step(d){
       if(cur<0)return;size=null;cur=(cur+d+n)%n;from=from?true:null;
+      setShoeQuery(items[cur].id);
       fill();
       if(!reduce){info.animate([{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'none'}],{duration:420,easing:'cubic-bezier(.2,.8,.2,1)'});
         img.animate([{opacity:0,transform:'translateX('+(d>0?40:-40)+'px)'},{opacity:1,transform:'none'}],{duration:520,easing:'cubic-bezier(.2,.8,.2,1)'})}
@@ -590,6 +607,9 @@ export function initShoeWall(){
     },true);
     window.addEventListener('resize',function(){if(cur>=0)applyZ(false)});
     hint();
+    if(initialShoeIdx>=0){
+      setTimeout(function(){open(initialShoeIdx,null)},0);
+    }
     return {open:open,close:close};
   })();
 
@@ -601,7 +621,7 @@ export function initShoeWall(){
      the shop's own product photos. With reduced motion, no WebGL or no 3D library, the intro is skipped and the wall works as before. */
   (function storeIntro(){
     var gl=(function(){try{var c=document.createElement('canvas');return !!(window.WebGLRenderingContext&&(c.getContext('webgl2')||c.getContext('webgl')))}catch(e){return false}})();
-    if(reduce||!gl)return;
+    if(reduce||!gl||initialShoeIdx>=0||introSeen){lightsOn();return}
     introHold=true;sec.classList.add('intro-on');
     var si=document.createElement('div');si.className='si';si.setAttribute('aria-hidden','true');
     si.innerHTML='<canvas class="si-cv"></canvas><div class="si-poster"><span>AD STYLES</span></div>'+
@@ -615,7 +635,7 @@ export function initShoeWall(){
     var cv=si.querySelector('.si-cv'),caps=[].slice.call(si.querySelectorAll('.si-cap p')),hintEl=si.querySelector('.si-hint');
     var _nh=0;window.addEventListener('resize',function(){_nh=0});var navH=function(){return _nh||(_nh=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nav'))||62)};
     function prog(){var r=run.getBoundingClientRect().height||1;return Math.max(0,Math.min(1,(navH()-sec.getBoundingClientRect().top)/r))}
-    skip.onclick=function(){var y=sec.getBoundingClientRect().top+scrollY-navH()+run.getBoundingClientRect().height+2;window.scrollTo({top:y,behavior:'smooth'})};
+    skip.onclick=function(){markIntroSeen();var y=sec.getBoundingClientRect().top+scrollY-navH()+run.getBoundingClientRect().height+2;window.scrollTo({top:y,behavior:'smooth'})};
     var T=null,R,scene,cam,W3={},ready=false,failed=false,dirty=true,lastP=-1;
 
     /* ---- small helpers ---- */
@@ -855,7 +875,7 @@ export function initShoeWall(){
       var fade=sm(.9,.985,p);si.style.opacity=(1-fade).toFixed(3);
       si.classList.toggle('done',p>=.985);skip.classList.toggle('off',p>=.88);
       sec.classList.toggle('intro-on',p<.985);
-      if(p>=.86){introHold=false;lightsOn()}
+      if(p>=.86){introHold=false;markIntroSeen();lightsOn()}
       if(p<.985&&sel>=0)close(true);
     }
     function tick(){
