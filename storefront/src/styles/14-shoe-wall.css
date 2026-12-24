@@ -14,12 +14,14 @@
 .sw-floor::after{content:"";position:absolute;left:4%;right:4%;bottom:9%;height:2px;border-radius:2px;background:linear-gradient(90deg,transparent,rgba(255,214,170,.55) 20%,rgba(255,214,170,.7) 55%,transparent);box-shadow:0 0 18px rgba(255,186,120,.5);opacity:.2;transition:opacity 1.4s ease}
 .swall.on .sw-niche{opacity:1}.swall.on .sw-floor::after{opacity:1}
 .sw-wall{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:min(78%,900px);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(40px,8vw,140px);row-gap:clamp(30px,6vh,70px)}
-/* keep 5+ shoe pairs (e.g. 7 pairs) neatly inside the curved LED niche instead of overflowing above/below */
-.sw-wall:has(> div:nth-child(5)){top:47%;left:47%;width:min(76%,940px);grid-template-columns:repeat(4,minmax(0,1fr));column-gap:clamp(14px,2.4vw,36px);row-gap:clamp(18px,3.6vh,42px)}
-.sw-wall:has(> div:nth-child(9)){top:47%;row-gap:clamp(10px,2vh,22px)}
+/* keep 5+ shoe pairs (e.g. 7 pairs) centered symmetrically in balanced rows inside the curved LED niche */
+.sw-wall:has(> div:nth-child(5)){--sw-cg:clamp(18px,2.8vw,40px);--sw-rg:clamp(22px,4vh,46px);left:50%;top:46%;width:min(82%,1020px);display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-end;gap:var(--sw-rg) var(--sw-cg)}
+.sw-wall:has(> div:nth-child(5)) > div{flex:0 0 calc((100% - 3 * var(--sw-cg)) / 4);min-width:0}
+.sw-wall:has(> div:nth-child(9)){--sw-rg:clamp(12px,2.2vh,24px);top:46%}
 .sw-wall:has(> div:nth-child(5)) .sw-pair{aspect-ratio:1.3}
 .sw-wall:has(> div:nth-child(9)) .sw-pair{aspect-ratio:1.6}
-.sw-wall:has(> div:nth-child(5)) .sw-shoe{left:10%;right:10%;top:6%;bottom:16%}
+.sw-wall:has(> div:nth-child(5)) .sw-shoe{left:12%;right:12%;top:8%;bottom:16%}
+.sw-wall:has(> div:nth-child(5)) .sw-shoe img{border-radius:6px}
 .sw-wall:has(> div:nth-child(5)) .sw-ledge{left:8%;right:8%}
 .sw-wall:has(> div:nth-child(5)) .sw-tag b{font-size:12px}
 .sw-pair{position:relative;display:block;width:100%;aspect-ratio:1.45;border:0;padding:0;margin:0;background:none;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -96,7 +98,8 @@
 @media(max-width:760px){
   .sw-stage{min-height:560px;max-height:none}
   .sw-wall{width:94%;top:45%;column-gap:14px;row-gap:clamp(34px,6vh,60px)}
-  .sw-wall:has(> div:nth-child(5)){left:50%;top:45%;width:92%;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:10px;row-gap:clamp(18px,3vh,28px)}
+  .sw-wall:has(> div:nth-child(5)){--sw-cg:10px;--sw-rg:clamp(18px,3vh,28px);left:50%;top:45%;width:92%;display:flex;flex-wrap:wrap;justify-content:center;gap:var(--sw-rg) var(--sw-cg)}
+  .sw-wall:has(> div:nth-child(5)) > div{flex:0 0 calc((100% - 2 * var(--sw-cg)) / 3)}
   .sw-wall:has(> div:nth-child(5)) .sw-pair{aspect-ratio:1.25}
   .sw-pair{aspect-ratio:1.15}
   .sw-shoe{left:3%;right:3%}
