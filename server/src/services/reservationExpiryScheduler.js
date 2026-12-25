@@ -35,8 +35,13 @@ export function createReservationExpiryScheduler({
   return {
     start() {
       if (timer) return this.stop;
+      if (/^(0|false|no|off)$/i.test(String(process.env.RESERVATION_SCHEDULER_ENABLED || "").trim())) {
+        return this.stop;
+      }
       stopped = false;
-      timer = setIntervalFn(() => { void runOnce(); }, intervalMs);
+      // Add small random jitter (0–3s) so multi-replica containers do not poll SQL on the exact same tick.
+      const jitterMs = Math.floor(Math.random() * 3000);
+      timer = setIntervalFn(() => { void runOnce(); }, intervalMs + jitterMs);
       timer?.unref?.();
       void runOnce();
       return this.stop;

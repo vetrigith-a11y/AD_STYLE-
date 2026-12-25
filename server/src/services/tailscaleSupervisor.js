@@ -10,10 +10,22 @@ export function tailscaleEnabled(source = process.env) {
   return /^(1|true|yes|on)$/i.test(String(source.TAILSCALE_ENABLED || "").trim());
 }
 
+export function resolveReplicaHostname(source = process.env) {
+  const base = String(source.TAILSCALE_HOSTNAME || "railway-ad-style")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "") || "railway-ad-style";
+  const replica = String(source.RAILWAY_REPLICA_ID || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8);
+  if (!replica) return base.slice(0, 63).replace(/-$/g, "");
+  return `${base.slice(0, 54).replace(/-$/g, "")}-${replica}`;
+}
+
 export function tailscaleSupervisorConfig(source = process.env) {
   return {
     authKey: String(source.TAILSCALE_AUTH_KEY || "").trim(),
-    hostname: String(source.TAILSCALE_HOSTNAME || "railway-ad-style").trim(),
+    hostname: resolveReplicaHostname(source),
     proxyHost: String(source.TAILSCALE_SOCKS5_HOST || "127.0.0.1").trim(),
     proxyPort: Number(source.TAILSCALE_SOCKS5_PORT || 1055),
     tailscaledBinary: String(source.TAILSCALE_DAEMON_BINARY || "/usr/sbin/tailscaled").trim(),
