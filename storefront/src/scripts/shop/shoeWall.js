@@ -412,8 +412,13 @@ export function initShoeWall(){
         if(!V3.r){V3.r=new T.WebGLRenderer({canvas:cv,antialias:true,alpha:true});V3.r.outputEncoding=T.sRGBEncoding;V3.r.toneMapping=T.ACESFilmicToneMapping;
           V3.scene=new T.Scene();V3.cam=new T.PerspectiveCamera(30,1,.01,50);
           V3.scene.add(new T.HemisphereLight(0xffffff,0xdddddd,.9));var d=new T.DirectionalLight(0xffffff,1.1);d.position.set(2,3,2);V3.scene.add(d);var d2=new T.DirectionalLight(0xffffff,.45);d2.position.set(-2,1,-1);V3.scene.add(d2);
-          V3.ctl=new T.OrbitControls(V3.cam,cv);V3.ctl.enableDamping=true;V3.ctl.enablePan=false;V3.loader=new T.GLTFLoader()}
-        if(V3.url===url&&V3.obj){msg.textContent='';loop();return}
+          V3.ctl=new T.OrbitControls(V3.cam,cv);V3.ctl.enableDamping=true;V3.ctl.enablePan=false;V3.loader=new T.GLTFLoader();
+          V3.ctl.addEventListener('change',function(){V3.dirty=true;wake3D()});
+          V3.ctl.addEventListener('start',function(){V3.drag=true;V3.dirty=true;wake3D()});
+          V3.ctl.addEventListener('end',function(){V3.drag=false;V3.act=performance.now();wake3D()});
+          document.addEventListener('visibilitychange',function(){if(!document.hidden&&mode==='3d')wake3D()});
+          window.addEventListener('resize',function(){if(mode==='3d'){V3.dirty=true;wake3D()}});}
+        if(V3.url===url&&V3.obj){msg.textContent='';V3.dirty=true;wake3D();return}
         V3.loader.load(url,function(g){
           if(V3.obj)V3.scene.remove(V3.obj);V3.obj=g.scene;V3.url=url;
           var b=new T.Box3().setFromObject(V3.obj),c=b.getCenter(new T.Vector3()),s=b.getSize(new T.Vector3()),r=Math.max(s.x,s.y,s.z);
@@ -421,15 +426,24 @@ export function initShoeWall(){
           var dist=r/(2*Math.tan(V3.cam.fov*Math.PI/360))*1.35;
           /* start side-on, like the photos */
           V3.cam.position.set(s.x>=s.z?0:dist,r*.12,s.x>=s.z?dist:0);V3.ctl.target.set(0,0,0);V3.ctl.minDistance=dist*.45;V3.ctl.maxDistance=dist*1.8;V3.ctl.update();
-          msg.textContent='';loop();
+          msg.textContent='';V3.dirty=true;wake3D();
         },undefined,function(){msg.textContent='The 3D model could not be loaded. The photos are still available.'});
       }).catch(function(){msg.textContent='3D needs an internet connection. The photos are still available.'});
     }
-    function loop(){
-      stop3D();var cv=q('.sp-cv');
-      (function f(){var w=cv.clientWidth,h=cv.clientHeight;if(w&&h&&(cv.width!==Math.round(w*Math.min(2,devicePixelRatio))||cv.height!==Math.round(h*Math.min(2,devicePixelRatio)))){V3.r.setPixelRatio(Math.min(2,devicePixelRatio));V3.r.setSize(w,h,false);V3.cam.aspect=w/h;V3.cam.updateProjectionMatrix()}
-        V3.ctl.update();V3.r.render(V3.scene,V3.cam);V3.raf=requestAnimationFrame(f)})();
+    function wake3D(){
+      if(V3.raf||!V3.r||mode!=='3d'||document.hidden)return;
+      V3.raf=requestAnimationFrame(render3DFrame);
     }
+    function render3DFrame(now){
+      V3.raf=0;
+      if(!V3.r||mode!=='3d'||document.hidden)return;
+      var cv=q('.sp-cv'),w=cv.clientWidth,h=cv.clientHeight,pr=Math.min((window.matchMedia&&window.matchMedia('(pointer:coarse)').matches)?1.5:2,devicePixelRatio||1);
+      if(w&&h&&(cv.width!==Math.round(w*pr)||cv.height!==Math.round(h*pr))){V3.r.setPixelRatio(pr);V3.r.setSize(w,h,false);V3.cam.aspect=w/h;V3.cam.updateProjectionMatrix();V3.dirty=true}
+      var moved=V3.ctl.update();
+      if(moved||V3.dirty){V3.dirty=false;V3.r.render(V3.scene,V3.cam)}
+      if(moved||V3.drag||now-(V3.act||0)<500)V3.raf=requestAnimationFrame(render3DFrame);
+    }
+    function loop(){V3.dirty=true;wake3D()}
     function setMode(m){
       var it=items[cur];if(m==='3d'&&!it.model3d)m='photo';mode=m;
       q('.sp-mode').querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.mode===m))});
@@ -658,11 +672,11 @@ export function initShoeWall(){
       var pm=new T.PMREMGenerator(R);scene.environment=pm.fromScene(es,.04).texture;pm.dispose();
       /* textures */
       W3.glowTex=ctex(cnv(128,128,function(g,w,h){var r=g.createRadialGradient(64,64,0,64,64,64);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.25,'rgba(255,255,255,.45)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,w,h)}),null,false);
-      var plaster=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#cdb9a0',.04,30000);for(var i=0;i<9;i++){var x=Math.random()*w,y=Math.random()*h,r=g.createRadialGradient(x,y,0,x,y,140);r.addColorStop(0,'rgba(255,248,236,.10)');r.addColorStop(1,'rgba(255,248,236,0)');g.fillStyle=r;g.fillRect(0,0,w,h)}}),[1,1]);
-      var inWall=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#5f5047',.035,30000)}),[5,1.5]);
+      var plaster=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#cdb9a0',.04,14000);for(var i=0;i<9;i++){var x=Math.random()*w,y=Math.random()*h,r=g.createRadialGradient(x,y,0,x,y,140);r.addColorStop(0,'rgba(255,248,236,.10)');r.addColorStop(1,'rgba(255,248,236,0)');g.fillStyle=r;g.fillRect(0,0,w,h)}}),[1,1]);
+      var inWall=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#5f5047',.035,14000)}),[5,1.5]);
       var wood=ctex(cnv(512,128,function(g,w,h){g.fillStyle='#3e2a1e';g.fillRect(0,0,w,h);for(var i=0;i<70;i++){var y=Math.random()*h;g.strokeStyle='rgba('+(Math.random()<.5?'18,10,6':'96,70,50')+','+(Math.random()*.22+.05).toFixed(2)+')';g.lineWidth=Math.random()*2+.5;g.beginPath();g.moveTo(0,y);for(var x=0;x<=w;x+=32)g.lineTo(x,y+Math.sin(x/60+i)*2.5);g.stroke()}}),[1,1]);
-      var floor=ctex(cnv(1024,1024,function(g,w,h){noise(g,w,h,'#57514b',.07,90000);g.strokeStyle='rgba(40,34,30,.22)';g.lineWidth=2;for(var i=0;i<=4;i++){g.beginPath();g.moveTo(i*w/4,0);g.lineTo(i*w/4,h);g.stroke();g.beginPath();g.moveTo(0,i*h/4);g.lineTo(w,i*h/4);g.stroke()}}),[2,3]);
-      var stone=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#a69d91',.07,30000);g.strokeStyle='rgba(90,80,70,.25)';g.lineWidth=2;for(var i=0;i<=4;i++){g.beginPath();g.moveTo(0,i*h/4);g.lineTo(w,i*h/4);g.stroke()}for(var j=0;j<4;j++)for(var k=0;k<=2;k++){var x=(k+(j%2)*.5)*w/2;g.beginPath();g.moveTo(x,j*h/4);g.lineTo(x,(j+1)*h/4);g.stroke()}}),[6,4]);
+      var floor=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#57514b',.07,28000);g.strokeStyle='rgba(40,34,30,.22)';g.lineWidth=1.5;for(var i=0;i<=4;i++){g.beginPath();g.moveTo(i*w/4,0);g.lineTo(i*w/4,h);g.stroke();g.beginPath();g.moveTo(0,i*h/4);g.lineTo(w,i*h/4);g.stroke()}}),[2,3]);
+      var stone=ctex(cnv(512,512,function(g,w,h){noise(g,w,h,'#a69d91',.07,14000);g.strokeStyle='rgba(90,80,70,.25)';g.lineWidth=2;for(var i=0;i<=4;i++){g.beginPath();g.moveTo(0,i*h/4);g.lineTo(w,i*h/4);g.stroke()}for(var j=0;j<4;j++)for(var k=0;k<=2;k++){var x=(k+(j%2)*.5)*w/2;g.beginPath();g.moveTo(x,j*h/4);g.lineTo(x,(j+1)*h/4);g.stroke()}}),[6,4]);
       var sign=ctex(cnv(1024,192,function(g,w,h){g.fillStyle='#e7dccb';g.fillRect(0,0,w,h);g.font='500 96px "Bodoni Moda","Bodoni 72",Didot,Georgia,serif';g.textAlign='center';g.textBaseline='middle';
         var t='A D   S T Y L E S';g.fillStyle='rgba(0,0,0,.18)';g.fillText(t,w/2+3,h/2+5);g.fillStyle='#4a2b22';g.fillText(t,w/2,h/2)}));
       var sky=ctex(cnv(8,256,function(g,w,h){var r=g.createLinearGradient(0,0,0,h);r.addColorStop(0,'#9fb3c4');r.addColorStop(.6,'#dfe3e3');r.addColorStop(1,'#efe9df');g.fillStyle=r;g.fillRect(0,0,w,h)}));
@@ -759,14 +773,16 @@ export function initShoeWall(){
       W3.wallShoes=items.map(function(it,k){return shoeAt(k,0,0,ZB+.02,.3,false,true)});
       /* light */
       W3.hemi=new T.HemisphereLight(0xdfe8f0,0x6a5a4a,.42);scene.add(W3.hemi);
-      W3.sun=new T.DirectionalLight(0xfff1dc,1.5);W3.sun.position.set(-7,9,10);W3.sun.castShadow=true;var sc=W3.sun.shadow.camera;sc.left=-11;sc.right=11;sc.top=9;sc.bottom=-3;sc.near=1;sc.far=30;W3.sun.shadow.mapSize.set(innerWidth<760?1024:2048,innerWidth<760?1024:2048);W3.sun.shadow.bias=-.0006;W3.sun.shadow.radius=3;scene.add(W3.sun);
+      W3.sun=new T.DirectionalLight(0xfff1dc,1.5);W3.sun.position.set(-7,9,10);W3.sun.castShadow=true;var sc=W3.sun.shadow.camera;sc.left=-11;sc.right=11;sc.top=9;sc.bottom=-3;sc.near=1;sc.far=30;var sMap=innerWidth<760?1024:1536;W3.sun.shadow.mapSize.set(sMap,sMap);W3.sun.shadow.bias=-.0006;W3.sun.shadow.radius=3;scene.add(W3.sun);
       W3.amb=new T.AmbientLight(0xffe7cf,0);scene.add(W3.amb);
       castAll();
       W3.inPoint=[new T.PointLight(0xffdcb0,0,7,1.6),new T.PointLight(0xffdcb0,0,7,1.6)];W3.inPoint[0].position.set(0,2.4,-3);W3.inPoint[1].position.set(0,2.4,-6.4);W3.inPoint.forEach(function(l){scene.add(l)});
     }
     var TXC={};function wallTex(u,cb){var e=TXC[u];if(!e){e=TXC[u]={t:null,q:[]};var fin=function(t){t.encoding=T.sRGBEncoding;t.anisotropy=4;e.t=t;var q=e.q;e.q=[];q.forEach(function(f){f(t)})};
-      /* same-origin photo: load it the same way as the wall's own image (no CORS mode), so the browser reuses the copy it already has instead of downloading it again */
-      var L=new T.TextureLoader();L.setCrossOrigin(/^https?:\/\//i.test(u)&&!u.startsWith(location.origin)?'anonymous':undefined);L.load(u,fin)}if(e.t)Promise.resolve().then(function(){cb(e.t)});else e.q.push(cb)}
+      /* match the wall <img> cache entry: only request CORS when truly cross-origin */
+      var existingImg=sec.querySelector('.sw-shoe img[src="'+u.replace(/"/g,'\\"')+'"]');
+      if(existingImg&&existingImg.complete&&existingImg.naturalWidth>0&&(!/^https?:\/\//i.test(u)||u.startsWith(location.origin))){var ct=new T.Texture(existingImg);ct.needsUpdate=true;fin(ct)}
+      else{var L=new T.TextureLoader();L.setCrossOrigin(/^https?:\/\//i.test(u)&&!u.startsWith(location.origin)?'anonymous':undefined);L.load(u,fin)}}if(e.t)Promise.resolve().then(function(){cb(e.t)});else e.q.push(cb)}
     /* a shoe photo standing on a shelf: a cut-out photo that turns to face the visitor, with a soft contact shadow */
     function shoeAt(k,x,y,z,width,win,flat){
       var it=items.length?items[((k%items.length)+items.length)%items.length]:null;
@@ -863,7 +879,7 @@ export function initShoeWall(){
       var o=sm(.36,.47,p);W3.door.forEach(function(d){d.g.position.x=d.s*(.46+o*.9)});
       /* photos turn to face the visitor (rack pairs only; the back-wall pairs stay flat like the wall) */
       W3.rackShoes.concat(W3.win).forEach(function(r){var g=r.shoe.g;g.rotation.y=Math.atan2(cam.position.x-g.position.x,cam.position.z-g.position.z)});
-      if(W3.sun.intensity>.001)R.shadowMap.needsUpdate=true;
+      if(W3.sun.intensity>.001&&(o>0.001&&o<0.999||W3._doorO!==o)){W3._doorO=o;R.shadowMap.needsUpdate=true}
       R.render(scene,cam);
     }
     /* ---- scroll -> camera, captions, hand-off ---- */
@@ -906,14 +922,13 @@ export function initShoeWall(){
       .catch(function(){failed=true;giveUp()});
     }
     function giveUp(){introHold=false;run.style.display='none';si.remove();skip.remove();sec.classList.remove('intro-on');lightsOn()}
-    if('IntersectionObserver' in window)new IntersectionObserver(function(en){if(en[0].isIntersecting)start()},{rootMargin:'1600px 0px'}).observe(sec);else start();
+    if('IntersectionObserver' in window)new IntersectionObserver(function(en){if(en[0].isIntersecting)start()},{rootMargin:'600px 0px'}).observe(sec);else start();
     window.addEventListener('ads:enter-shoes',function(){
       if(document.body.classList.contains('page-shoes')){
         lastP=-1;dirty=true;start();req();
       }
     });
     if(document.body.classList.contains('page-shoes'))start();
-    if(window.__adsWarm)__adsWarm(start,3,sec);
     onWindowLoad(function(){if(ready){layout();lastP=-1;req()}});
     /* re-measure the wall once its photos have loaded, so the end frame matches it exactly */
     sec.querySelectorAll('.sw-shoe img').forEach(function(im){im.addEventListener('load',function(){if(ready){paintBack(stage.clientWidth,stage.clientHeight);dirty=true;req()}})});

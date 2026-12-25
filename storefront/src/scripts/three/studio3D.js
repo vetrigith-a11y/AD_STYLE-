@@ -190,7 +190,7 @@ function adsThree(src){
     .catch(function(e){window.__adsThree=null;throw e});
   return window.__adsThree;
 }
-function loadJS(src){return new Promise(function(res,rej){var s=document.createElement('script');s.src=src;s.onload=res;s.onerror=function(){rej(new Error('Could not load the 3D library from '+src.split('/')[2]))};document.head.appendChild(s)})}
+function loadJS(src,ordered){return new Promise(function(res,rej){var s=document.createElement('script');s.src=src;s.async=!ordered;s.onload=res;s.onerror=function(){rej(new Error('Could not load the 3D library from '+src.split('/')[2]))};document.head.appendChild(s)})}
 function fetchBuf(src,onp){
   if(typeof src!=='string')return src.arrayBuffer();
   return fetch(src).then(function(r){
@@ -210,8 +210,15 @@ function boot(force){
   if(E.started&&!force)return;
   E.started=true;setState('loading');progress(.06,'Starting the 3D view');
   if(!webglOK()){setState('nogl');return}
-  var p=E.inited?Promise.resolve():adsThree(CDN+'build/three.min.js').then(function(){progress(.25,'Loading 3D tools');return Promise.all([THREE.GLTFLoader?0:(window.__adsGLTF||(window.__adsGLTF=loadJS(CDN+'examples/js/loaders/GLTFLoader.js'))),THREE.OrbitControls?0:(window.__adsOC||(window.__adsOC=loadJS(CDN+'examples/js/controls/OrbitControls.js')))])}).then(initScene);
-  p.then(function(){return man!==null?man:fetch('/assets/models/manifest.json').then(function(r){return r.ok?r.json():{}}).catch(function(){return {}}).then(function(m){man=m||{}})})
+  var manP=man!==null?Promise.resolve(man):fetch('/assets/models/manifest.json').then(function(r){return r.ok?r.json():{}}).catch(function(){return {}}).then(function(m){man=m||{};return man});
+  var libP=E.inited?Promise.resolve():(function(){
+    var needThree=!(window.THREE&&window.THREE.REVISION==='147');
+    var tP=needThree?adsThree(CDN+'build/three.min.js'):Promise.resolve(window.THREE);
+    var gltfP=window.THREE&&THREE.GLTFLoader?Promise.resolve():(window.__adsGLTF||(window.__adsGLTF=loadJS(CDN+'examples/js/loaders/GLTFLoader.js',needThree)));
+    var ocP=window.THREE&&THREE.OrbitControls?Promise.resolve():(window.__adsOC||(window.__adsOC=loadJS(CDN+'examples/js/controls/OrbitControls.js',needThree)));
+    return Promise.all([tP,gltfP,ocP]).then(function(){progress(.25,'Loading 3D tools');initScene()});
+  })();
+  Promise.all([libP,manP])
    .then(function(){var s=avatarSrc(),d=(man&&man.avatar)||AVATAR_URL;return loadAvatar(s).catch(function(err){if(s!==d&&!local.avatar)return loadAvatar(d);throw err})})
    .catch(function(err){
      if(err&&err.http===404&&!local.avatar){setState('noavatar');return}
@@ -222,7 +229,8 @@ function boot(force){
 function initScene(){
   var T=E.T=window.THREE;
   var r=E.r=new T.WebGLRenderer({canvas:cv,antialias:true,alpha:true,powerPreference:'high-performance'});
-  r.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  var coarse=window.matchMedia&&window.matchMedia('(pointer:coarse)').matches;
+  r.setPixelRatio(Math.min(window.devicePixelRatio||1,coarse?1.5:2));
   r.setClearColor(0x000000,0);
   r.outputEncoding=T.sRGBEncoding;r.toneMapping=T.ACESFilmicToneMapping;r.toneMappingExposure=.95;
   r.shadowMap.enabled=true;r.shadowMap.type=T.PCFSoftShadowMap;
@@ -974,14 +982,15 @@ function frame(now){
   }
   var moved=E.ctl.update();
   var busy=w||moved||fading||swayOn||E.drag||now-(E.act||0)<500;
-  if((busy||now-(E.lastR||0)>=32)&&!(window.__adsCovered&&window.__adsCovered())){E.lastR=now;E.r.render(E.scene,E.cam)}
-  E.raf=requestAnimationFrame(frame);
+  var idleStep=reduce?Infinity:55;
+  if((busy||now-(E.lastR||0)>=idleStep)&&!(window.__adsCovered&&window.__adsCovered())){E.lastR=now;E.r.render(E.scene,E.cam)}
+  if(busy||!reduce)E.raf=requestAnimationFrame(frame);
 }
 
 /* ---------- start when the section is near ---------- */
 paintAll();
 if('IntersectionObserver' in window){
-  var so=new IntersectionObserver(function(en){if(en[0].isIntersecting){so.disconnect();(window.__adsIdle||setTimeout)(boot,1200)}},{rootMargin:'700px 0px'});
+  var so=new IntersectionObserver(function(en){if(en[0].isIntersecting){so.disconnect();(window.__adsIdle||setTimeout)(boot,600)}},{rootMargin:'350px 0px'});
   so.observe($('sec-studio'));
 }else boot();
 }

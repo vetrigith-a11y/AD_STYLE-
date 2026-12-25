@@ -48,6 +48,22 @@ function apiCart(rows) {
   return rows.map(({ productId, color, size, quantity }) => ({ productId, color, size, quantity }));
 }
 
+let checkoutConfigCache = null;
+let checkoutConfigCacheAt = 0;
+const CHECKOUT_CONFIG_TTL_MS = 60_000;
+
+function preloadRazorpayScript() {
+  if (typeof window === 'undefined' || window.Razorpay) return null;
+  const existing = document.querySelector('script[data-razorpay]');
+  if (existing) return existing;
+  const script = document.createElement('script');
+  script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+  script.async = true;
+  script.dataset.razorpay = 'true';
+  document.head.appendChild(script);
+  return script;
+}
+
 export default function CustomerModals() {
   const [authOpen, setAuthOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -101,27 +117,34 @@ export default function CustomerModals() {
 
   useEffect(() => {
     let active = true;
-    const restoreSession = () => {
-      customerRequest('/api/public/customer/auth/session')
-        .then(async (session) => {
-          if (!active || !session.signedIn) return;
-          setCustomer(session.customer);
-          saveCustomer(session.customer);
-          setForm((current) => ({ ...current, name: current.name || session.customer.name, phone: current.phone || session.customer.phone || '' }));
-          if (!catalogAvailable) return;
-          const localRows = cartRows();
-          const saved = localRows.length
-            ? await customerRequest('/api/public/customer/cart/merge', { method: 'POST', body: JSON.stringify({ items: apiCart(localRows) }) })
-            : await customerRequest('/api/public/customer/cart');
-          if (active) storeCart(saved.items || []);
-        })
-        .catch((error) => console.warn('[customer] Could not restore customer session:', error.message));
-    };
-    if (catalogReady) restoreSession();
-    else window.addEventListener('catalog:ready', restoreSession, { once: true });
+    const waitForCatalogReady = () => new Promise((resolve) => {
+      if (catalogReady) {
+        resolve();
+        return;
+      }
+      const onReady = () => resolve();
+      window.addEventListener('catalog:ready', onReady, { once: true });
+    });
+
+    // Fetch session immediately in parallel with the catalogue load (only cart merge waits for catalogue).
+    customerRequest('/api/public/customer/auth/session')
+      .then(async (session) => {
+        if (!active || !session.signedIn) return;
+        setCustomer(session.customer);
+        saveCustomer(session.customer);
+        setForm((current) => ({ ...current, name: current.name || session.customer.name, phone: current.phone || session.customer.phone || '' }));
+        await waitForCatalogReady();
+        if (!active || !catalogAvailable) return;
+        const localRows = cartRows();
+        const saved = localRows.length
+          ? await customerRequest('/api/public/customer/cart/merge', { method: 'POST', body: JSON.stringify({ items: apiCart(localRows) }) })
+          : await customerRequest('/api/public/customer/cart');
+        if (active) storeCart(saved.items || []);
+      })
+      .catch((error) => console.warn('[customer] Could not restore customer session:', error.message));
+
     return () => {
       active = false;
-      window.removeEventListener('catalog:ready', restoreSession);
     };
   }, []);
 
@@ -132,19 +155,33 @@ export default function CustomerModals() {
 
   useEffect(() => {
     if (!customer) return undefined;
+    let syncTimer = 0;
+    let pendingItems = null;
+    const flushCart = () => {
+      syncTimer = 0;
+      if (!pendingItems) return;
+      const items = pendingItems;
+      pendingItems = null;
+      cartSyncQueue.current = cartSyncQueue.current
+        .then(() => customerRequest('/api/public/customer/cart', { method: 'PUT', body: JSON.stringify({ items }) }))
+        .catch((error) => console.warn('[customer] Could not sync customer cart:', error.message));
+    };
     const onCartUpdated = (event) => {
-      const items = apiCart((event.detail || []).filter((row) => ITEMS[row.id] && ITEMS[row.id].cols[row.ci]).map((row) => ({
+      pendingItems = apiCart((event.detail || []).filter((row) => ITEMS[row.id] && ITEMS[row.id].cols[row.ci]).map((row) => ({
         productId: row.id,
         color: ITEMS[row.id].cols[row.ci].n,
         size: row.size,
         quantity: row.q,
       })));
-      cartSyncQueue.current = cartSyncQueue.current
-        .then(() => customerRequest('/api/public/customer/cart', { method: 'PUT', body: JSON.stringify({ items }) }))
-        .catch((error) => console.warn('[customer] Could not sync customer cart:', error.message));
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(flushCart, 350);
     };
     window.addEventListener('cart:updated', onCartUpdated);
-    return () => window.removeEventListener('cart:updated', onCartUpdated);
+    return () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      flushCart();
+      window.removeEventListener('cart:updated', onCartUpdated);
+    };
   }, [customer]);
 
   useEffect(() => {
@@ -156,10 +193,21 @@ export default function CustomerModals() {
 
   useEffect(() => {
     if (!checkoutOpen) return;
+    // Start downloading Razorpay Checkout script in the background when the modal opens
+    // so clicking Pay Now never hits an extra script-load waterfall.
+    preloadRazorpayScript();
     let active = true;
-    customerRequest('/api/public/customer/checkout/config')
-      .then((cfg) => { if (active) setCheckoutConfig(cfg); })
-      .catch(() => { if (active) setCheckoutConfig(null); });
+    if (checkoutConfigCache && Date.now() - checkoutConfigCacheAt < CHECKOUT_CONFIG_TTL_MS) {
+      setCheckoutConfig(checkoutConfigCache);
+      return () => { active = false; };
+    }
+    customerRequest('/api/public/customer/checkout/config', { timeoutMs: 8000 })
+      .then((cfg) => {
+        checkoutConfigCache = cfg;
+        checkoutConfigCacheAt = Date.now();
+        if (active) setCheckoutConfig(cfg);
+      })
+      .catch(() => { if (active) setCheckoutConfig(checkoutConfigCache); });
     return () => { active = false; };
   }, [checkoutOpen]);
 
@@ -324,18 +372,16 @@ export default function CustomerModals() {
       launch();
       return;
     }
-    const existing = document.querySelector('script[data-razorpay]');
+    const existing = preloadRazorpayScript();
     if (existing) {
+      if (window.Razorpay) {
+        launch();
+        return;
+      }
       existing.addEventListener('load', launch, { once: true });
       existing.addEventListener('error', () => setMessage('Razorpay checkout could not load.'), { once: true });
       return;
     }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.dataset.razorpay = 'true';
-    script.onload = launch;
-    script.onerror = () => setMessage('Razorpay checkout could not load.');
-    document.head.appendChild(script);
   }
 
   async function createPayment(event) {

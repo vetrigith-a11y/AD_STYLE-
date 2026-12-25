@@ -102,10 +102,10 @@ export function buildRail3D(key,host){
       var t=new T.Texture(img);t.premultiplyAlpha=true;t.anisotropy=R?Math.min(8,R.capabilities.getMaxAnisotropy()):1;
       t.minFilter=T.LinearMipmapLinearFilter;t.needsUpdate=true;
       /* a small alpha map so taps and hovers only count on the tee itself, not the empty corners of the photo */
-      var w=Math.max(1,Math.round(img.naturalWidth/4)),h=Math.max(1,Math.round(img.naturalHeight/4)),c=document.createElement('canvas');c.width=w;c.height=h;
+      var w=Math.max(1,Math.round(img.naturalWidth/8)),h=Math.max(1,Math.round(img.naturalHeight/8)),c=document.createElement('canvas');c.width=w;c.height=h;
       var x=c.getContext('2d');x.drawImage(img,0,0,w,h);var d=x.getImageData(0,0,w,h).data,a=new Uint8Array(w*h);for(var i=0;i<a.length;i++)a[i]=d[i*4+3];
       /* the wall shadow: that alpha, blurred (three box passes) inside a transparent margin so no edge shows */
-      var P=12,sw=w+2*P,shh=h+2*P,b=new Float32Array(sw*shh),b2=new Float32Array(sw*shh),R0=4;
+      var P=6,sw=w+2*P,shh=h+2*P,b=new Float32Array(sw*shh),b2=new Float32Array(sw*shh),R0=2;
       for(var y=0;y<h;y++)for(var x2=0;x2<w;x2++)b[(y+P)*sw+x2+P]=a[y*w+x2]/255;
       for(var pass=0;pass<3;pass++){
         for(var y=0;y<shh;y++){var acc=0;for(var x2=-R0;x2<sw+R0;x2++){var ia=x2+R0,io=x2-R0-1;if(ia<sw&&ia>=0)acc+=b[y*sw+ia];if(io>=0&&io<sw)acc-=b[y*sw+io];if(x2>=0&&x2<sw)b2[y*sw+x2]=acc/(2*R0+1)}}
@@ -151,22 +151,24 @@ export function buildRail3D(key,host){
   }
 
   /* ---- camera: 1 photo px = s CSS px on the rail plane ---- */
+  var coarseScreen=window.matchMedia&&window.matchMedia('(pointer:coarse)').matches;
   function sizeR(){
     if(!R)return;
-    var dpr=Math.min(window.devicePixelRatio||1,st.lowQ?1:2);
+    var dpr=Math.min(window.devicePixelRatio||1,st.lowQ?1:(coarseScreen?1.5:2));
     R.setPixelRatio(dpr);R.setSize(L.W,L.ch,false);
     cam.aspect=L.W/L.ch;cam.updateProjectionMatrix();st.dirty=true;
   }
+  var tagVec=null;
   function place(){
     var d=(L.ch/L.s/2)/Math.tan(cam.fov*Math.PI/360),cy=-(L.ch/2-L.rt)/L.s;
     var tx=st.pan,yw=st.yaw,pt=st.pit;
     cam.position.set(tx+Math.sin(yw)*d,cy+Math.sin(pt)*d,Math.cos(yw)*Math.cos(pt)*d);cam.lookAt(tx,cy,0);
     rod.scale.x=Math.max(1e-3,rod.scale.x);
     /* price tags follow the tees */
-    var v=new three.Vector3();
+    if(!tagVec)tagVec=new three.Vector3();
     for(var i=0;i<pcs.length;i++){
-      v.set(cx[i],-maxB,0).project(cam);
-      var x=(v.x*.5+.5)*L.W-L.s*pcs[i].tw/2;
+      tagVec.set(cx[i],-maxB,0).project(cam);
+      var x=(tagVec.x*.5+.5)*L.W-L.s*pcs[i].tw/2;
       tagEls[i].style.transform='translate3d('+x.toFixed(1)+'px,0,0)';
     }
     host.classList.toggle('at-start',!L.pan||st.pan<=L.min+2);host.classList.toggle('at-end',!L.pan||st.pan>=L.max-2);
@@ -232,16 +234,18 @@ export function buildRail3D(key,host){
   function intro(){if(st.introT<0&&!st.introDone){st.introT=0;need()}}
 
   /* ---- input ---- */
+  var sharedRay=null;
   function pick(cx0,cy0){
     if(!R)return -1;
     var r=cv.getBoundingClientRect(),nx=(cx0-r.left)/r.width*2-1,ny=-((cy0-r.top)/r.height*2-1);
-    var ray=new three.Raycaster();ray.setFromCamera({x:nx,y:ny},cam);
+    if(!sharedRay)sharedRay=new three.Raycaster();
+    sharedRay.setFromCamera({x:nx,y:ny},cam);
     var best=-1,bz=-1e9;
     for(var i=0;i<G.length;i++){
       if(!G[i].landed)continue;
       var g=G[i],p=pcs[i],z=g.m.position.z;
-      var t=(z-ray.ray.origin.z)/ray.ray.direction.z;if(!(t>0))continue;
-      var wx=ray.ray.origin.x+ray.ray.direction.x*t-g.m.position.x,wy=ray.ray.origin.y+ray.ray.direction.y*t;
+      var t=(z-sharedRay.ray.origin.z)/sharedRay.ray.direction.z;if(!(t>0))continue;
+      var wx=sharedRay.ray.origin.x+sharedRay.ray.direction.x*t-g.m.position.x,wy=sharedRay.ray.origin.y+sharedRay.ray.direction.y*t;
       var below=Math.max(0,-wy);wx-=g.u.uShear.value*below;                  /* undo the sway */
       var u=(wx+p.hx)/p.w,vv=(p.rail-wy)/p.h;
       if(u<0||u>1||vv<0||vv>1)continue;
@@ -257,22 +261,27 @@ export function buildRail3D(key,host){
     if(i>=0&&kick&&!RM&&st.introDone)rows[pcs[i].row].v+=.012;
     cv.style.cursor=i>=0?'pointer':'';need();
   }
-  var down=null,drag=false;
+  var down=null,drag=false,hoverRaf=0,lastHoverEv=null;
   cv.addEventListener('pointermove',function(e){
     if(down&&L.pan&&!pinned()){var dx=e.clientX-down.x;if(Math.abs(dx)>6)drag=true;if(drag){st.panT=cl(down.p-dx/L.s,L.min,L.max);need();return}}
     if(e.pointerType==='mouse'){
-      setHot(pick(e.clientX,e.clientY),true);
-      if(!RM){var r=cv.getBoundingClientRect();st.yawT=((e.clientX-r.left)/r.width-.5)*.035;st.pitT=st.pitS+((e.clientY-r.top)/r.height-.5)*-.02;wake()}
+      lastHoverEv=e;
+      if(!hoverRaf)hoverRaf=requestAnimationFrame(function(){
+        hoverRaf=0;var ev=lastHoverEv;if(!ev)return;
+        setHot(pick(ev.clientX,ev.clientY),true);
+        if(!RM){var r=cv.getBoundingClientRect();st.yawT=((ev.clientX-r.left)/r.width-.5)*.035;st.pitT=st.pitS+((ev.clientY-r.top)/r.height-.5)*-.02;wake()}
+      });
     }
   });
-  cv.addEventListener('pointerleave',function(){setHot(-1);st.yawT=0;st.pitT=st.pitS||0;wake()});
+  cv.addEventListener('pointerleave',function(){lastHoverEv=null;if(hoverRaf){cancelAnimationFrame(hoverRaf);hoverRaf=0}setHot(-1);st.yawT=0;st.pitT=st.pitS||0;wake()});
   cv.addEventListener('pointerdown',function(e){down={x:e.clientX,y:e.clientY,p:st.panT};drag=false});
-  window.addEventListener('pointerup',function(e){
+  function onWinPointerUp(e){
     if(!down)return;var d=down;down=null;
     if(drag){drag=false;return}
     if(e.target!==cv||Math.hypot(e.clientX-d.x,e.clientY-d.y)>8)return;
     var i=pick(e.clientX,e.clientY);if(i>=0)openProduct(ITEMS[pcs[i].it.id],pcs[i].ci,false);
-  });
+  }
+  window.addEventListener('pointerup',onWinPointerUp);
   host.querySelector('.r3tags').addEventListener('click',function(e){var b=e.target.closest('.ttag');if(b)openProduct(ITEMS[b.dataset.id],+b.dataset.ci,false)});
   host.querySelector('.r3tags').addEventListener('mouseover',function(e){var b=e.target.closest('.ttag');if(b)setHot(+b.dataset.k,true)});
   host.querySelector('.r3tags').addEventListener('mouseout',function(e){var b=e.target.closest('.ttag');if(b&&!b.contains(e.relatedTarget))setHot(-1)});
@@ -333,11 +342,12 @@ export function buildRail3D(key,host){
       if(CLOCK)frame(16);
     }).catch(function(e){destroy();fallback(e&&e.message||'3D rail failed')});
   }
-  new IntersectionObserver(function(en,ob){if(en[0].isIntersecting){ob.disconnect();boot()}},{rootMargin:'1600px 0px'}).observe(host);
-  if(window.__adsWarm)__adsWarm(boot,2,host);
-  new IntersectionObserver(function(en){st.vis=en[0].isIntersecting;if(st.vis)need()},{rootMargin:'120px 0px'}).observe(host);
+  var bootObs=new IntersectionObserver(function(en,ob){if(en[0].isIntersecting){ob.disconnect();boot()}},{rootMargin:'500px 0px'});
+  bootObs.observe(host);
+  var visObs=new IntersectionObserver(function(en){st.vis=en[0].isIntersecting;if(st.vis)need()},{rootMargin:'120px 0px'});
+  visObs.observe(host);
   var rz=0;
-  new ResizeObserver(function(){clearTimeout(rz);rz=setTimeout(function(){
+  var rzObs=new ResizeObserver(function(){clearTimeout(rz);rz=setTimeout(function(){
     var w=host.clientWidth;if(Math.abs(w-L.W)<1&&L.ready2)return;L.ready2=true;
     var was=L.pan,ws=L.s;layout();
     if(S&&(was!==L.pan||ws!==L.s))scrollSetup();
@@ -345,11 +355,19 @@ export function buildRail3D(key,host){
     if(S&&S.ST)S.ST.refresh();
     if(!L.pan)st.pan=st.panT=L.min;else{st.panT=cl(st.panT,L.min,L.max);st.pan=cl(st.pan,L.min,L.max)}
     need();
-  },120)}).observe(host);
+  },120)});
+  rzObs.observe(host);
   placeTags();
 
   function toScreen(x,y){var v=new three.Vector3(x,y,0).project(cam),r=cv.getBoundingClientRect();return [r.left+(v.x*.5+.5)*r.width,r.top+(-v.y*.5+.5)*r.height]}
   function destroy(){
+    window.removeEventListener('ads:uncover',need);
+    window.removeEventListener('pointerup',onWinPointerUp);
+    if(bootObs)bootObs.disconnect();
+    if(visObs)visObs.disconnect();
+    if(rzObs)rzObs.disconnect();
+    if(rz)clearTimeout(rz);
+    if(hoverRaf){cancelAnimationFrame(hoverRaf);hoverRaf=0}
     [trig,trigIn,trigTilt].forEach(function(t){if(t)t.kill()});
     if(rafId)cancelAnimationFrame(rafId);rafId=0;
     geo.forEach(function(g){g.dispose()});mats.forEach(function(m){m.dispose()});tex.forEach(function(t){t.dispose()});

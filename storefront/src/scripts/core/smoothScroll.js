@@ -33,10 +33,11 @@ export function initSmoothScroll(){
   var api=window.__adsScroll={gsap:null,ST:null,lenis:null,failed:false,
     /* scroll the page to y (smoothly unless reduced motion); used by the menu and the rails */
     to:function(y,instant){window.scrollTo(instant||RM?{top:y,behavior:'auto'}:{top:y,behavior:'smooth'})}};
-  function js(src){return new Promise(function(res,rej){
-    var s=document.createElement('script');s.src=src;s.async=true;
+  function js(src,ordered){return new Promise(function(res,rej){
+    var s=document.createElement('script');s.src=src;s.async=!ordered;
     s.onload=res;s.onerror=function(){rej(new Error('Could not load '+src.split('/npm/')[1]))};document.head.appendChild(s)})}
-  var gs=/[?&]nogsap\b/.test(q)?Promise.reject(new Error('GSAP switched off (?nogsap)')):js(GSAP).then(function(){return js(ST)});
+  /* Download GSAP and ScrollTrigger in parallel while preserving execution order via async=false */
+  var gs=/[?&]nogsap\b/.test(q)?Promise.reject(new Error('GSAP switched off (?nogsap)')):Promise.all([js(GSAP,true),js(ST,true)]);
   /* Lenis drives document.documentElement, so it needs standards mode (the doctype the site is always served with) */
   var wantLenis=FINE&&!RM&&!/[?&]nolenis\b/.test(q)&&document.compatMode==='CSS1Compat';
   var ln=wantLenis?js(LENIS).catch(function(e){console.warn('[scroll] '+e.message+'; native scrolling');return null}):Promise.resolve(null);

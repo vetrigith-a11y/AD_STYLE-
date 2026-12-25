@@ -23,6 +23,7 @@ export function makeCard(it){
   setCardImgs(el,it,0);
   return el;
 }
+export var HAS_HOVER=!(window.matchMedia&&window.matchMedia('(hover: none)').matches);
 export function setCardImgs(el,it,ci){
   var vv=viewsOf(it,ci),a=vv[0],b=vv[1]||vv[0];
   var m=el.querySelector('.main'),h=el.querySelector('.alt');
@@ -30,7 +31,8 @@ export function setCardImgs(el,it,ci){
   m.onerror=function(){m.onerror=null;m.src=NOPHOTO;m.className='main fit'};
   h.onerror=function(){h.onerror=null;h.src=m.src||NOPHOTO;h.className='alt '+(m.classList.contains('fit')?'fit':'fill')};
   m.src=a.f;m.className='main '+(a.m==='fit'?'fit':'fill');m.alt=it.name+', '+it.cols[ci].n;
-  h.src=b.f;h.className='alt '+(b.m==='fit'?'fit':'fill');
+  if(HAS_HOVER&&b.f!==a.f){h.hidden=false;h.src=b.f;h.className='alt '+(b.m==='fit'?'fit':'fill');m.style.opacity=''}
+  else{h.hidden=true;h.removeAttribute('src');h.className='alt '+(a.m==='fit'?'fit':'fill');m.style.opacity='1'}
   el.dataset.ci=ci;
   el.querySelector('.cname').textContent=it.cols[ci].n;
   el.querySelectorAll('.cdot').forEach(function(d){d.setAttribute('aria-pressed',String(+d.dataset.ci===ci))});

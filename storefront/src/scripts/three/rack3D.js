@@ -201,7 +201,7 @@ export function initRack3D(){
     var glbP=Promise.all(files.map(function(f){return ldr.loadAsync(f)}));glbP.catch(function(){});
     try{R=new T.WebGLRenderer({canvas:cv,antialias:true,alpha:false,powerPreference:'high-performance'})}catch(e){return giveUp('This 3D view needs WebGL, which this browser has switched off.')}
     var coarse=window.matchMedia&&window.matchMedia('(pointer:coarse)').matches;
-    R.setPixelRatio(Math.min(window.devicePixelRatio||1,coarse?2:1.75));
+    R.setPixelRatio(Math.min(window.devicePixelRatio||1,coarse?1.5:1.75));
     R.setClearColor(0xecebe8,1);R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.05;
     scene=new T.Scene();scene.environment=makeEnv();
     cam=new T.PerspectiveCamera(30,1,.05,40);
@@ -368,7 +368,8 @@ export function initRack3D(){
   cv.addEventListener('wheel',function(e){if(cur.det<.5)return;e.preventDefault();zoom=Math.max(.58,Math.min(1,zoom*(e.deltaY>0?1.08:.92)));dirty=true;req()},{passive:false});
   function hitFeatured(e){var r=cv.getBoundingClientRect();if(!ray)ray=new T.Raycaster();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},cam);
     var f=pieces[Math.round(cur.ff)];return f&&f.op>.5&&ray.intersectObject(f.g,true).length>0}
-  cv.addEventListener('pointermove',function(e){if(cur.det>.5||!ready||e.pointerType!=='mouse')return;var h=hitFeatured(e);cv.style.cursor=h?'pointer':''});
+  var hoverRaf=0,lastHoverEv=null;
+  cv.addEventListener('pointermove',function(e){if(cur.det>.5||!ready||e.pointerType!=='mouse')return;lastHoverEv=e;if(!hoverRaf)hoverRaf=requestAnimationFrame(function(){hoverRaf=0;if(lastHoverEv&&cur.det<=.5&&ready)cv.style.cursor=hitFeatured(lastHoverEv)?'pointer':''})});
 
   /* ---------- per frame ---------- */
   var V3=null,lastT=0;
@@ -384,11 +385,13 @@ export function initRack3D(){
     var a=RM?1:1-Math.exp(-dtm/110);cur.ff+=(tgt.ff-cur.ff)*a;cur.turn+=(tgt.turn-cur.turn)*a;if(Math.abs(tgt.ff-cur.ff)<1e-4)cur.ff=tgt.ff;
     var dt=cur.det,ff=dt>0?lerp(cur.ff,cur.f,Math.min(1,dt*1.5)):cur.ff;
     /* camera */
-    if(!V3)V3={p:new T.Vector3(),t:new T.Vector3()};
-    var railP=V.rail.pos.clone(),railT=V.rail.tgt.clone();
+    if(!V3)V3={p:new T.Vector3(),t:new T.Vector3(),railP:new T.Vector3(),railT:new T.Vector3(),dP:new T.Vector3(),dTg:new T.Vector3(),tmp:new T.Vector3(),off:new T.Vector3(),up:new T.Vector3(0,1,0),axis:new T.Vector3()};
+    var railP=V3.railP.copy(V.rail.pos),railT=V3.railT.copy(V.rail.tgt);
     var p=progress();railP.x+=(p-.5)*.12;   /* a slight dolly while scrolling */
-    var dP=V.det.pos.clone(),dTg=V.det.tgt.clone();var zk=(1-zoom)/.42*.5;dP.lerp(V.det.c.clone().add(V.det.perp.clone().multiplyScalar(dP.distanceTo(dTg))),zk);dTg.lerp(V.det.c,zk);   /* zooming in also brings the garment toward the middle of the free area */
-    var off=dP.clone().sub(dTg).multiplyScalar(zoom);var el=pitch;off.applyAxisAngle(new T.Vector3().crossVectors(off,new T.Vector3(0,1,0)).normalize(),el);dP=dTg.clone().add(off);
+    var dP=V3.dP.copy(V.det.pos),dTg=V3.dTg.copy(V.det.tgt);var zk=(1-zoom)/.42*.5;
+    V3.tmp.copy(V.det.perp).multiplyScalar(dP.distanceTo(dTg)).add(V.det.c);
+    dP.lerp(V3.tmp,zk);dTg.lerp(V.det.c,zk);   /* zooming in also brings the garment toward the middle of the free area */
+    var off=V3.off.copy(dP).sub(dTg).multiplyScalar(zoom);var el=pitch;off.applyAxisAngle(V3.axis.crossVectors(off,V3.up).normalize(),el);dP.copy(dTg).add(off);
     var e=ease(dt);cam.position.copy(railP).lerp(dP,e);V3.t.copy(railT).lerp(dTg,e);cam.lookAt(V3.t);
     /* rod: drawn in during the intro, shortened to end at the featured hook in the detail view */
     var rodS=io?io.rod:1,full=rodLen,toHook=1.2+.03;rod.scale.z=Math.max(.001,dt>0?lerp(full,toHook,e):full*rodS);W.cap.scale.set(1,1,1/rod.scale.z);
@@ -437,8 +440,7 @@ export function initRack3D(){
     if(location.protocol==='file:'){giveUp('3D needs a web server. Double-click START-WEBSITE.bat instead of opening index.html directly.');return}
     adsThree(THREE_URL).then(gltfLoaderLib).then(build).catch(function(e){giveUp('The 3D rack could not start. '+(e&&e.message?e.message:''))})}
   if(PERF){perfEl=document.createElement('p');perfEl.className='rk-perf';stage.appendChild(perfEl)}
-  new IntersectionObserver(function(en){en.forEach(function(x){if(x.isIntersecting)(window.__adsIdle||setTimeout)(boot,2500)})},{rootMargin:'1200px 0px'}).observe(sec);
-  if(window.__adsWarm)__adsWarm(boot,1,sec);
+  new IntersectionObserver(function(en){en.forEach(function(x){if(x.isIntersecting)(window.__adsIdle||setTimeout)(boot,800)})},{rootMargin:'450px 0px'}).observe(sec);
   new IntersectionObserver(function(en){visible=en[0].isIntersecting;if(visible){dirty=true;req();onScroll()}},{threshold:0}).observe(stage);
   if(RM)intro.done=true;
   arrows();progBar(0);

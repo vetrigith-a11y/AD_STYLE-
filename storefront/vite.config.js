@@ -7,5 +7,12 @@ export default defineConfig({
   plugins: [react()],
   build: {
     assetsDir: 'static',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+        },
+      },
+    },
   },
 })
