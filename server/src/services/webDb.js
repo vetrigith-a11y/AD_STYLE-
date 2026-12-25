@@ -602,4 +602,21 @@ export async function deleteCode({ id }) {
 /** True when the table is missing (the add-other-codes.sql script has not been run yet). */
 export const isMissingCodesTable = (error) => error?.number === 208 && /SigmaOtherCodes/i.test(error.message || "");
 
+/** Idempotently ensure a single empty default colour row exists for a website product that has none. */
+export async function ensureDefaultProductColour(productId) {
+  const pid = Number(productId);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const pool = await getWebPool();
+  const existing = await q(pool, "SELECT TOP (2) ColourId, Name FROM dbo.ProductColours WHERE ProductId = @pid ORDER BY SortOrder, ColourId", {
+    pid: [sql.Int, pid],
+  });
+  if (existing.length) return existing.find((row) => String(row.Name ?? "").trim() === "") || null;
+  const inserted = await q(pool, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
+    OUTPUT INSERTED.ColourId, INSERTED.Name
+    VALUES (@pid, N'', N'#cccccc', N'', N'', 0)`, {
+    pid: [sql.Int, pid],
+  });
+  return inserted[0] || null;
+}
+
 export { sql };

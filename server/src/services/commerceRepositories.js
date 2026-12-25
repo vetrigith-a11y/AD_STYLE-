@@ -396,7 +396,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return variantSkuColPromise;
   }
 
-  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn) {
+  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn = null) {
     const productRes = await query(runner, driver, `SELECT TOP (1)
         ProductId, WebsiteId, SigmaProductId, Name, DisplayName, Sku, Price, PriceConfirmed
       FROM dbo.Products
@@ -413,7 +413,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     }
     const productId = Number(product.ProductId);
 
-    // Match exact colour row, or insert empty default colour only when the product has zero colour rows.
+    // Match exact colour row, or delegate empty default colour creation to the website SQL login (adstyle_website_app).
     let colourRes = await query(runner, driver, `SELECT TOP (2) ColourId, Name
       FROM dbo.ProductColours
       WHERE ProductId = @productId AND Name = @colour;`, {
@@ -426,13 +426,18 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       });
       if (Number(anyColour.recordset?.[0]?.Cnt || 0) === 0) {
         try {
-          colourRes = await query(runner, driver, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
-            OUTPUT INSERTED.ColourId, INSERTED.Name
-            VALUES (@productId, N'', N'#cccccc', N'', N'', 0);`, {
-            productId: [driver.Int, productId],
-          });
+          if (ensureDefaultColourFn) {
+            const created = await ensureDefaultColourFn(productId);
+            if (created?.ColourId != null) colourRes = { recordset: [created] };
+          } else {
+            colourRes = await query(runner, driver, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
+              OUTPUT INSERTED.ColourId, INSERTED.Name
+              VALUES (@productId, N'', N'#cccccc', N'', N'', 0);`, {
+              productId: [driver.Int, productId],
+            });
+          }
         } catch (error) {
-          console.warn("[checkout] could not insert default ProductColours row", { websiteId: item.productId, code: error?.number || error?.code });
+          console.warn("[checkout] could not insert default ProductColours row", { websiteId: item.productId, code: error?.number || error?.code, message: error?.message });
           return false;
         }
       }
@@ -514,7 +519,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return true;
   }
 
-  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null } = {}) {
+  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null, ensureDefaultColourFn = null } = {}) {
     const options = normalizeCheckoutOptions(items);
     const resolved = [];
     for (const item of options) {
@@ -543,7 +548,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       });
       let result = await fetchVariant();
       if (result.recordset?.length === 0 && autoSeedFromSigma) {
-        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn);
+        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn);
         if (seeded) result = await fetchVariant();
       }
       if (result.recordset?.length !== 1) {
@@ -2638,6 +2643,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       shippingAddress,
       liveStock,
       readLiveStock,
+      ensureDefaultColour,
       reservationExpiresAt,
       testMode = false,
       notes = "",
@@ -2655,6 +2661,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       const initiallyResolved = await resolveCheckoutItems(options, await getPool(), {
         autoSeedFromSigma: true,
         readLiveStockFn: liveReader,
+        ensureDefaultColourFn: ensureDefaultColour || null,
       });
 
       return transactions.run(async (tx) => {

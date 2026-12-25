@@ -1,12 +1,14 @@
 import { createCommerceRepositories } from "./commerceRepositories.js";
 import { env } from "../config/env.js";
 import { stockByIds } from "./sigma.js";
+import { ensureDefaultProductColour } from "./webDb.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 
 export function createCustomerCommerceSqlService({
   repositories = createCommerceRepositories(),
   normalizeItems = async (items) => items,
   readSigmaStock = stockByIds,
+  ensureDefaultColour = ensureDefaultProductColour,
   reservationMinutes = env.checkoutReservationMinutes,
 } = {}) {
   async function normalizeAndPersist(customerId, items, operation) {
@@ -229,6 +231,7 @@ export function createCustomerCommerceSqlService({
           items,
           shippingAddress,
           readLiveStock: readSigmaStock,
+          ensureDefaultColour,
           reservationExpiresAt,
           testMode,
           notes,
