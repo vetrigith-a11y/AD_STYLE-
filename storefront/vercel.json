@@ -9,14 +9,6 @@
     {
       "source": "/uploads/:path*",
       "destination": "https://ad-style-adminserver-production.up.railway.app/uploads/:path*"
-    },
-    {
-      "source": "/shoes",
-      "destination": "/"
-    },
-    {
-      "source": "/shoes/",
-      "destination": "/"
     }
   ],
   "headers": [
