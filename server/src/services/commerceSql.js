@@ -49,7 +49,7 @@ export function commerceSqlConnectionConfig(source = process.env) {
       serverName: String(source.COMMERCE_SQL_TLS_SERVER_NAME || "").trim() || undefined,
       appName: "AD STYLE commerce repository",
     },
-    pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
+    pool: { max: 8, min: 1, idleTimeoutMillis: 120_000 },
     connectionTimeout: 15_000,
     requestTimeout: 30_000,
   };

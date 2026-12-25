@@ -13,7 +13,51 @@ export function createCustomerCommerceSqlService({
   ensureVariantInventory = ensureProductVariantInventory,
   ensureLocks = ensureCheckoutLocks,
   reservationMinutes = env.checkoutReservationMinutes,
+  checkoutSettingsFreshMs = 60_000,
+  checkoutSettingsStaleMs = 10 * 60_000,
 } = {}) {
+  let checkoutSettingsCache = null;
+  let checkoutSettingsAt = 0;
+  let checkoutSettingsInFlight = null;
+  let checkoutSettingsVersion = 0;
+
+  function clearCheckoutSettingsCache() {
+    checkoutSettingsVersion += 1;
+    checkoutSettingsCache = null;
+    checkoutSettingsAt = 0;
+    checkoutSettingsInFlight = null;
+  }
+
+  async function fetchCheckoutSettingsFresh() {
+    if (checkoutSettingsInFlight) return checkoutSettingsInFlight;
+    const reqVersion = checkoutSettingsVersion;
+    const pending = (async () => {
+      try {
+        return await repositories.settings.getCheckout();
+      } catch (error) {
+        if (error?.code === "COMMERCE_SETTINGS_MISSING" && typeof repositories.settings.getStore === "function") {
+          const store = await repositories.settings.getStore();
+          return {
+            shippingFee: Number(store?.shippingFee || 0),
+            freeShippingThreshold: Number(store?.freeShippingThreshold || 0),
+          };
+        }
+        throw error;
+      }
+    })()
+      .then((settings) => {
+        if (reqVersion === checkoutSettingsVersion) {
+          checkoutSettingsCache = settings;
+          checkoutSettingsAt = Date.now();
+        }
+        return settings;
+      })
+      .finally(() => {
+        if (checkoutSettingsInFlight === pending) checkoutSettingsInFlight = null;
+      });
+    checkoutSettingsInFlight = pending;
+    return pending;
+  }
   async function normalizeAndPersist(customerId, items, operation) {
     const normalized = await normalizeItems(items);
     try {
@@ -425,15 +469,19 @@ export function createCustomerCommerceSqlService({
     },
 
     async getCheckoutSettings() {
+      const age = Date.now() - checkoutSettingsAt;
+      if (checkoutSettingsCache && age < checkoutSettingsFreshMs) {
+        return checkoutSettingsCache;
+      }
+      if (checkoutSettingsCache && age < checkoutSettingsStaleMs) {
+        fetchCheckoutSettingsFresh().catch(() => {});
+        return checkoutSettingsCache;
+      }
       try {
-        return await repositories.settings.getCheckout();
+        return await fetchCheckoutSettingsFresh();
       } catch (error) {
-        if (error?.code === "COMMERCE_SETTINGS_MISSING" && typeof repositories.settings.getStore === "function") {
-          const store = await repositories.settings.getStore();
-          return {
-            shippingFee: Number(store?.shippingFee || 0),
-            freeShippingThreshold: Number(store?.freeShippingThreshold || 0),
-          };
+        if (checkoutSettingsCache && age < checkoutSettingsStaleMs) {
+          return checkoutSettingsCache;
         }
         throw error;
       }
@@ -447,8 +495,10 @@ export function createCustomerCommerceSqlService({
       return repositories.reservations.expireDue(now);
     },
 
-    setStoreSettings(input) {
-      return repositories.settings.setStore(input);
+    async setStoreSettings(input) {
+      const result = await repositories.settings.setStore(input);
+      clearCheckoutSettingsCache();
+      return result;
     },
 
     createNotification(notification) {

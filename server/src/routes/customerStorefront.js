@@ -716,6 +716,7 @@ router.get("/checkout/config", asyncHandler(async (_req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
   const settings = await customerCommerceSql.getCheckoutSettings();
   const rzp = getRazorpayConfig();
+  res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
   res.json({
     onlinePaymentsAvailable: rzp.onlinePaymentsAvailable,
     testMode: rzp.testMode,

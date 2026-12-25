@@ -86,8 +86,12 @@ export async function streamRemoteAsset(res, candidates, { contentType, cacheCon
   if (!response) return false;
   const resolvedType = contentType || response.headers.get("content-type") || "application/octet-stream";
   const length = response.headers.get("content-length");
+  const etag = response.headers.get("etag");
+  const lastModified = response.headers.get("last-modified");
   res.set("Content-Type", resolvedType);
   if (length && /^\d+$/.test(length)) res.set("Content-Length", length);
+  if (etag) res.set("ETag", etag);
+  if (lastModified) res.set("Last-Modified", lastModified);
   res.set("Cache-Control", cacheControl);
   res.set("X-Content-Type-Options", "nosniff");
   const nodeStream = Readable.fromWeb(response.body);

@@ -26,6 +26,48 @@ let lastSnapshotHash = "";
 let cachedCatalog = null;
 let cachedCatalogAt = 0;
 let catalogInFlight = null;
+let cachedVisibleProducts = null;
+let cachedVisibleProductsAt = 0;
+let visibleProductsInFlight = null;
+
+function weakEtagOf(payload) {
+  return `W/"${createHash("sha256").update(payload).digest("hex").slice(0, 20)}"`;
+}
+
+function sendIfFreshEtag(req, res, payload) {
+  const etag = weakEtagOf(payload);
+  res.set("ETag", etag);
+  const inm = String(req.get("if-none-match") || "").trim();
+  if (inm && inm.split(",").map((v) => v.trim()).includes(etag)) {
+    res.status(304).end();
+    return true;
+  }
+  return false;
+}
+
+function refreshVisibleProductsInBackground() {
+  if (visibleProductsInFlight) return visibleProductsInFlight;
+  visibleProductsInFlight = listVisibleProducts()
+    .then((rows) => {
+      cachedVisibleProducts = rows;
+      cachedVisibleProductsAt = Date.now();
+      return rows;
+    })
+    .finally(() => {
+      visibleProductsInFlight = null;
+    });
+  return visibleProductsInFlight;
+}
+
+async function getCachedVisibleProducts() {
+  const age = Date.now() - cachedVisibleProductsAt;
+  if (cachedVisibleProducts && age < CATALOG_FRESH_MS) return cachedVisibleProducts;
+  if (cachedVisibleProducts && age < CATALOG_STALE_MS) {
+    refreshVisibleProductsInBackground().catch(() => {});
+    return cachedVisibleProducts;
+  }
+  return refreshVisibleProductsInBackground();
+}
 
 function catalogSnapshotOptions() {
   const useR2 = storageMode() !== "local" && r2Configured();
@@ -96,7 +138,7 @@ const fail = (res, error, next) => {
 
 router.get("/images/:websiteId/:hash", async (req, res, next) => {
   try {
-    const product = (await listVisibleProducts()).find((item) => item.id === req.params.websiteId);
+    const product = (await getCachedVisibleProducts()).find((item) => item.id === req.params.websiteId);
     if (!product) return res.sendStatus(404);
     const sources = [
       product.images?.card,
@@ -115,7 +157,10 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
     const absolute = webpAbsolute && existsSync(webpAbsolute) ? webpAbsolute : fileOfWebPath(source);
     if (!absolute || !existsSync(absolute)) {
       const candidates = [webpSource, source].flatMap((p) => assetCandidateUrls(p));
-      const streamed = await streamRemoteAsset(res, candidates, { cacheControl: "public, max-age=3600", timeoutMs: 15000 });
+      const streamed = await streamRemoteAsset(res, candidates, {
+        cacheControl: "public, max-age=3600, stale-while-revalidate=86400",
+        timeoutMs: 15000,
+      });
       if (streamed) return undefined;
       // Fallback: if this legacy hash path is missing everywhere, serve an allowlisted R2 image
       // belonging to the exact same product so old cached/SQL slots do not return 404 errors.
@@ -127,14 +172,14 @@ router.get("/images/:websiteId/:hash", async (req, res, next) => {
       ].filter((src) => /^https:\/\//i.test(String(src || ""))))];
       if (sameProductR2.length) {
         const fallbackStreamed = await streamRemoteAsset(res, sameProductR2, {
-          cacheControl: "public, max-age=300",
+          cacheControl: "public, max-age=300, stale-while-revalidate=3600",
           timeoutMs: 15000,
         });
         if (fallbackStreamed) return undefined;
       }
       return res.sendStatus(404);
     }
-    res.set("Cache-Control", "public, max-age=3600");
+    res.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
     return res.sendFile(absolute, (error) => {
       if (!error) return;
       if (error.code === "ENOENT") {
@@ -152,20 +197,20 @@ router.get("/models/:websiteId.glb", async (req, res, next) => {
   try {
     const websiteId = String(req.params.websiteId || "").slice(0, 80);
     if (!/^web-[A-Za-z0-9]+$/.test(websiteId)) return res.sendStatus(404);
-    const product = (await listVisibleProducts()).find((item) => item.id === websiteId);
+    const product = (await getCachedVisibleProducts()).find((item) => item.id === websiteId);
     const modelUrl = product?.model3d?.validated ? product.model3d.glbUrl : "";
     const absolute = fileOfWebPath(modelUrl);
     if (!absolute || !existsSync(absolute)) {
       if (!modelUrl) return res.sendStatus(404);
       const streamed = await streamRemoteAsset(res, assetCandidateUrls(modelUrl), {
         contentType: "model/gltf-binary",
-        cacheControl: "public, max-age=3600",
+        cacheControl: "public, max-age=3600, stale-while-revalidate=86400",
         timeoutMs: 30000,
       });
       if (streamed) return undefined;
       return res.sendStatus(404);
     }
-    res.set("Cache-Control", "public, max-age=3600");
+    res.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
     res.set("X-Content-Type-Options", "nosniff");
     return res.type("model/gltf-binary").sendFile(absolute, (error) => {
       if (!error) return;
@@ -201,7 +246,7 @@ router.get("/products", validate(productsQuery, "query"), async (req, res, next)
     const total = products.length;
     const start = (req.q.page - 1) * req.q.limit;
     products = products.slice(start, start + req.q.limit);
-    res.json({
+    const body = JSON.stringify({
       ...catalog,
       products,
       total,
@@ -209,12 +254,14 @@ router.get("/products", validate(productsQuery, "query"), async (req, res, next)
       limit: req.q.limit,
       pages: Math.max(1, Math.ceil(total / req.q.limit)),
     });
+    if (sendIfFreshEtag(req, res, body)) return undefined;
+    res.type("application/json").send(body);
   } catch (error) {
     fail(res, error, next);
   }
 });
 
-router.get("/catalog.js", async (_req, res, next) => {
+router.get("/catalog.js", async (req, res, next) => {
   try {
     res.set("Cache-Control", "public, max-age=30, s-maxage=30, stale-while-revalidate=300");
     const data = await getCachedPublicCatalog();
@@ -223,7 +270,9 @@ router.get("/catalog.js", async (_req, res, next) => {
     const LS = String.fromCharCode(0x2028);
     const PS = String.fromCharCode(0x2029);
     const body = JSON.stringify(data).replace(/</g, "\\u003c").split(LS).join("\\u2028").split(PS).join("\\u2029");
-    res.type("application/javascript").send(`window.ADS_CATALOG=${body};\n`);
+    const script = `window.ADS_CATALOG=${body};\n`;
+    if (sendIfFreshEtag(req, res, script)) return undefined;
+    res.type("application/javascript").send(script);
   } catch (error) {
     fail(res, error, next);
   }
