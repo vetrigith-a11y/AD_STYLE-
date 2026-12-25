@@ -25,6 +25,123 @@ import {
 const router = Router();
 const sqlCommerceEnabled = customerCommerceSqlEnabled();
 const googleClient = env.googleClientId ? new OAuth2Client(env.googleClientId) : null;
+const GOOGLE_OAUTH_STATE_COOKIE = "ads_google_oauth_state";
+const GOOGLE_OAUTH_CALLBACK_PATH = "/api/public/customer/auth/google/callback";
+const GOOGLE_STATE_AUDIENCE = "ads_google_oauth";
+const googleRedirectConfigured = () => Boolean(env.googleClientId && env.googleClientSecret);
+
+function safeReturnPath(value) {
+  const raw = String(value || "").trim();
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/";
+  if (raw.length > 300) return "/";
+  return raw;
+}
+
+function appendQuery(path, params) {
+  const base = safeReturnPath(path);
+  const url = new URL(base, "https://adstyle.invalid");
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
+  });
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function allowedOAuthOrigins() {
+  return [...new Set([
+    ...env.clientOrigins,
+    "https://www.adstyletrichy.com",
+    "https://adstyletrichy.com",
+    "https://ad-style-client.vercel.app",
+  ].map((u) => {
+    try { return new URL(u).origin; } catch { return ""; }
+  }).filter(Boolean))];
+}
+
+function resolveGoogleRedirectUri(req) {
+  if (env.googleRedirectUri) return env.googleRedirectUri;
+  const allow = allowedOAuthOrigins();
+  const rawFwdHost = String(req.get("x-forwarded-host") || "").split(",")[0].trim();
+  const rawHost = rawFwdHost || String(req.get("host") || "").trim();
+  const rawProto = String(req.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+  const proto = rawProto === "http" ? "http" : "https";
+  if (rawHost) {
+    try {
+      const candidate = new URL(`${proto}://${rawHost}`).origin;
+      if (allow.includes(candidate)) return `${candidate}${GOOGLE_OAUTH_CALLBACK_PATH}`;
+    } catch {
+      // fall through to primary configured origin
+    }
+  }
+  const fallback = env.clientOrigins[0] || "https://www.adstyletrichy.com";
+  return `${fallback}${GOOGLE_OAUTH_CALLBACK_PATH}`;
+}
+
+function oauthStateCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.cookieSecure,
+    sameSite: "lax",
+    path: "/api/public/customer/auth/google",
+    maxAge: 10 * 60 * 1000,
+  };
+}
+
+function createGoogleOAuthClient(redirectUri) {
+  return new OAuth2Client(env.googleClientId, env.googleClientSecret, redirectUri);
+}
+
+function timingSafeEqualString(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (!bufA.length || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function findOrCreateGoogleCustomer(payload) {
+  if (!payload?.email || payload.email_verified !== true || !["accounts.google.com", "https://accounts.google.com"].includes(payload.iss)) {
+    return { error: "Use a Google account with a verified email address." };
+  }
+  const email = payload.email.toLowerCase();
+  let customer = await Customer.findOne({ email }, {
+    _id: 1,
+    name: 1,
+    email: 1,
+    phone: 1,
+    status: 1,
+    authProvider: 1,
+    emailVerified: 1,
+    tokenVersion: 1,
+  });
+  if (customer && customer.status !== "active") {
+    return { error: "Google could not verify this sign-in. Please try again." };
+  }
+  if (!customer) {
+    try {
+      customer = await Customer.create({
+        name: String(payload.name || email.split("@")[0]).slice(0, 120),
+        email,
+        authProvider: "google",
+        emailVerified: true,
+      });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      customer = await Customer.findOne({ email }, {
+        _id: 1,
+        name: 1,
+        email: 1,
+        phone: 1,
+        status: 1,
+        authProvider: 1,
+        emailVerified: 1,
+        tokenVersion: 1,
+      });
+    }
+  } else if (!customer.emailVerified) {
+    customer.emailVerified = true;
+    await customer.save();
+  }
+  return { customer };
+}
 const dummyPasswordHash = bcrypt.hashSync("invalid customer password", 12);
 const publicCustomer = (customer) => ({ id: String(customer._id), name: customer.name, email: customer.email, phone: customer.phone || "" });
 const customerRateLimit = (limit) => rateLimit({
@@ -120,48 +237,95 @@ router.post("/auth/google", customerRateLimit(20), validate(z.object({
   } catch {
     return res.status(401).json({ error: "Google could not verify this sign-in. Please try again." });
   }
-  if (!payload?.email || payload.email_verified !== true || !["accounts.google.com", "https://accounts.google.com"].includes(payload.iss)) {
-    return res.status(401).json({ error: "Use a Google account with a verified email address." });
-  }
-  const email = payload.email.toLowerCase();
-  let customer = await Customer.findOne({ email }, {
-    _id: 1,
-    name: 1,
-    email: 1,
-    phone: 1,
-    status: 1,
-    authProvider: 1,
-    emailVerified: 1,
-    tokenVersion: 1,
+  const result = await findOrCreateGoogleCustomer(payload);
+  if (result.error || !result.customer) return res.status(401).json({ error: result.error || "Google could not verify this sign-in. Please try again." });
+  issueCustomerSession(res, result.customer);
+  res.json({ customer: publicCustomer(result.customer) });
+}));
+
+router.get("/auth/google/config", (_req, res) => {
+  const redirectEnabled = googleRedirectConfigured();
+  const idTokenEnabled = Boolean(env.googleClientId);
+  res.json({
+    enabled: redirectEnabled || idTokenEnabled,
+    mode: redirectEnabled ? "redirect" : (idTokenEnabled ? "id_token" : "disabled"),
+    redirectEnabled,
   });
-  if (customer && customer.status !== "active") return res.status(401).json({ error: "Google could not verify this sign-in. Please try again." });
-  if (!customer) {
-    try {
-      customer = await Customer.create({
-        name: String(payload.name || email.split("@")[0]).slice(0, 120),
-        email,
-        authProvider: "google",
-        emailVerified: true,
-      });
-    } catch (error) {
-      if (error.code !== 11000) throw error;
-      customer = await Customer.findOne({ email }, {
-        _id: 1,
-        name: 1,
-        email: 1,
-        phone: 1,
-        status: 1,
-        authProvider: 1,
-        emailVerified: 1,
-        tokenVersion: 1,
-      });
-    }
-  } else if (!customer.emailVerified) {
-    customer.emailVerified = true;
-    await customer.save();
+});
+
+router.get("/auth/google/start", customerRateLimit(20), (req, res) => {
+  const returnTo = safeReturnPath(req.query.returnTo);
+  if (!googleRedirectConfigured()) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "not_configured" }));
   }
-  issueCustomerSession(res, customer);
-  res.json({ customer: publicCustomer(customer) });
+  const redirectUri = resolveGoogleRedirectUri(req);
+  const state = crypto.randomBytes(24).toString("base64url");
+  const signedState = jwt.sign(
+    { state, returnTo, redirectUri, aud: GOOGLE_STATE_AUDIENCE },
+    env.jwtSecret,
+    { expiresIn: "10m", algorithm: "HS256" },
+  );
+  res.cookie(GOOGLE_OAUTH_STATE_COOKIE, signedState, oauthStateCookieOptions());
+  const oauthClient = createGoogleOAuthClient(redirectUri);
+  const authUrl = oauthClient.generateAuthUrl({
+    access_type: "online",
+    scope: ["openid", "email", "profile"],
+    state,
+    prompt: "select_account",
+  });
+  return res.redirect(302, authUrl);
+});
+
+router.get("/auth/google/callback", customerRateLimit(20), asyncHandler(async (req, res) => {
+  const clearOpts = oauthStateCookieOptions();
+  delete clearOpts.maxAge;
+  const rawStateCookie = req.cookies?.[GOOGLE_OAUTH_STATE_COOKIE];
+  res.clearCookie(GOOGLE_OAUTH_STATE_COOKIE, clearOpts);
+
+  let statePayload = null;
+  if (rawStateCookie) {
+    try {
+      statePayload = jwt.verify(rawStateCookie, env.jwtSecret, { algorithms: ["HS256"], audience: GOOGLE_STATE_AUDIENCE });
+    } catch {
+      statePayload = null;
+    }
+  }
+  const returnTo = safeReturnPath(statePayload?.returnTo);
+
+  if (req.query.error) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "cancelled" }));
+  }
+  if (!googleRedirectConfigured()) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "not_configured" }));
+  }
+  const returnedState = String(req.query.state || "");
+  const code = String(req.query.code || "");
+  if (!statePayload?.state || !statePayload?.redirectUri || !timingSafeEqualString(statePayload.state, returnedState)) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "state_mismatch" }));
+  }
+  if (!code || code.length > 2048) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "missing_code" }));
+  }
+
+  let payload;
+  try {
+    const oauthClient = createGoogleOAuthClient(statePayload.redirectUri);
+    const { tokens } = await oauthClient.getToken({ code, redirect_uri: statePayload.redirectUri });
+    if (!tokens?.id_token) {
+      return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "no_id_token" }));
+    }
+    const ticket = await oauthClient.verifyIdToken({ idToken: tokens.id_token, audience: env.googleClientId });
+    payload = ticket.getPayload();
+  } catch {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "exchange_failed" }));
+  }
+
+  const result = await findOrCreateGoogleCustomer(payload);
+  if (result.error || !result.customer) {
+    return res.redirect(302, appendQuery(returnTo, { googleAuth: "error", reason: "unverified_account" }));
+  }
+  issueCustomerSession(res, result.customer);
+  return res.redirect(302, appendQuery(returnTo, { googleAuth: "ok" }));
 }));
 
 router.get("/auth/session", (req, res, next) => {
