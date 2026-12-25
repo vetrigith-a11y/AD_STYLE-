@@ -3,15 +3,14 @@ import { customerRequest, getCustomer, saveCustomer } from '../data/customerAuth
 import { ITEMS } from '../data/store.js';
 import { catalogAvailable, catalogReady } from '../data/catalog.js';
 
-function loadGoogleScript() {
-  if (document.querySelector('script[data-google-identity]')) return;
-  const script = document.createElement('script');
-  script.src = 'https://accounts.google.com/gsi/client';
-  script.async = true;
-  script.defer = true;
-  script.dataset.googleIdentity = 'true';
-  document.head.appendChild(script);
-}
+const GOOGLE_AUTH_ERRORS = {
+  not_configured: 'Google Sign-In is not configured on the server yet. Use email sign-in or add GOOGLE_CLIENT_SECRET in Railway.',
+  state_mismatch: 'Your Google sign-in session expired. Please try again.',
+  missing_code: 'Google did not return a sign-in code. Please try again.',
+  no_id_token: 'Google could not complete sign-in. Please try again.',
+  exchange_failed: 'Google could not verify this sign-in. Please check the redirect URI and try again.',
+  unverified_account: 'Use a Google account with a verified email address.',
+};
 
 function cartRows() {
   try {
@@ -68,7 +67,25 @@ export default function CustomerModals() {
   });
 
   useEffect(() => {
-    loadGoogleScript();
+    const params = new URLSearchParams(window.location.search);
+    const googleAuth = params.get('googleAuth');
+    const googleReason = params.get('reason') || '';
+    if (googleAuth) {
+      params.delete('googleAuth');
+      params.delete('reason');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+      if (googleAuth === 'cancelled') {
+        setMessage('Google sign-in was cancelled. You can try again or use email sign-in.');
+        setAuthOpen(true);
+      } else if (googleAuth === 'error') {
+        setMessage(GOOGLE_AUTH_ERRORS[googleReason] || 'Google sign-in failed. Please try again or use email sign-in.');
+        setAuthOpen(true);
+      } else if (googleAuth === 'ok') {
+        setMessage('Signed in with Google.');
+      }
+    }
     const onAuth = () => setAuthOpen(true);
     const onCheckout = () => setCheckoutOpen(true);
     const onChanged = (event) => setCustomer(event.detail);
@@ -89,6 +106,7 @@ export default function CustomerModals() {
         .then(async (session) => {
           if (!active || !session.signedIn) return;
           setCustomer(session.customer);
+          saveCustomer(session.customer);
           setForm((current) => ({ ...current, name: current.name || session.customer.name, phone: current.phone || session.customer.phone || '' }));
           if (!catalogAvailable) return;
           const localRows = cartRows();
@@ -194,38 +212,10 @@ export default function CustomerModals() {
   }
 
   function startGoogle() {
-    const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-    if (!clientId) {
-      setMessage('Google Sign-In is not configured. Add VITE_GOOGLE_CLIENT_ID and restart the site.');
-      return;
-    }
-    if (!window.google?.accounts?.id) {
-      setMessage('Google Sign-In is still loading. Please try again.');
-      return;
-    }
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async (response) => {
-        setBusy(true);
-        setMessage('');
-        try {
-          const result = await customerRequest('/api/public/customer/auth/google', {
-            method: 'POST',
-            body: JSON.stringify({ credential: response.credential }),
-          });
-          await acceptSession(result);
-        } catch (error) {
-          setMessage(error.message);
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-    window.google.accounts.id.prompt((notification) => {
-      if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-        setMessage('Google sign-in was cancelled or is unavailable. Try email sign-in instead.');
-      }
-    });
+    setBusy(true);
+    setMessage('');
+    const returnTo = `${window.location.pathname}${window.location.search}` || '/';
+    window.location.assign(`/api/public/customer/auth/google/start?returnTo=${encodeURIComponent(returnTo)}`);
   }
 
   async function logout() {
