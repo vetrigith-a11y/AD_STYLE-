@@ -766,15 +766,16 @@ export function initShoeWall(){
     }
     var TXC={};function wallTex(u,cb){var e=TXC[u];if(!e){e=TXC[u]={t:null,q:[]};var fin=function(t){t.encoding=T.sRGBEncoding;t.anisotropy=4;e.t=t;var q=e.q;e.q=[];q.forEach(function(f){f(t)})};
       /* same-origin photo: load it the same way as the wall's own image (no CORS mode), so the browser reuses the copy it already has instead of downloading it again */
-      var L=new T.TextureLoader();L.setCrossOrigin(undefined);L.load(u,fin)}if(e.t)Promise.resolve().then(function(){cb(e.t)});else e.q.push(cb)}
+      var L=new T.TextureLoader();L.setCrossOrigin(/^https?:\/\//i.test(u)&&!u.startsWith(location.origin)?'anonymous':undefined);L.load(u,fin)}if(e.t)Promise.resolve().then(function(){cb(e.t)});else e.q.push(cb)}
     /* a shoe photo standing on a shelf: a cut-out photo that turns to face the visitor, with a soft contact shadow */
     function shoeAt(k,x,y,z,width,win,flat){
-      var it=items[k],g=new T.Group();g.position.set(x,y,z);scene.add(g);
+      var it=items.length?items[((k%items.length)+items.length)%items.length]:null;
+      var g=new T.Group();g.position.set(x,y,z);scene.add(g);
       var mat=new T.MeshBasicMaterial({transparent:true,alphaTest:.04,color:0x777777,toneMapped:false});
       var m=new T.Mesh(new T.PlaneGeometry(1,1),mat);g.add(m);
       var o={g:g,m:m,mat:mat,w:width,flat:!!flat};
-      wallTex(wallImg(it),function(t){mat.map=t;mat.needsUpdate=true;
-        var a=t.image.height/t.image.width;o.a=a;if(o.fixW){m.scale.set(o.fixW,o.fixH,1);m.position.y=o.fixH/2}else{m.scale.set(width,width*a,1);m.position.y=width*a/2}dirty=true;req()});
+      if(it){wallTex(wallImg(it),function(t){mat.map=t;mat.needsUpdate=true;
+        var a=t.image.height/t.image.width;o.a=a;if(o.fixW){m.scale.set(o.fixW,o.fixH,1);m.position.y=o.fixH/2}else{m.scale.set(width,width*a,1);m.position.y=width*a/2}dirty=true;req()});}
       if(!flat){var st=new T.Mesh(new T.PlaneGeometry(width*1.1,width*.36),new T.MeshBasicMaterial({transparent:true,depthWrite:false,opacity:.6,color:0x000000,alphaMap:shadowAlpha()}));st.rotation.x=-Math.PI/2;st.position.y=.003;g.add(st)}
       return o;
     }
