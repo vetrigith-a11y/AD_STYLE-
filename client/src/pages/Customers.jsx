@@ -80,29 +80,33 @@ export default function Customers() {
         actions={can("customers:write") && <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add customer</Button>}
       />
       <GlassCard className="p-4 sm:p-6">
-        <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <SearchInput value={searchText} onChange={setSearchText} placeholder="Name, email or phone…" className="sm:col-span-2" />
-          <Select value={filters.segment} onChange={(event) => setFilters({ segment: event.target.value })} aria-label="Segment">
-            <option value="">All customers</option>
-            <option value="with-orders">Has ordered</option>
-            <option value="repeat">Repeat buyers</option>
-            <option value="no-orders">No orders yet</option>
-          </Select>
-          <Select value={filters.status} onChange={(event) => setFilters({ status: event.target.value })} aria-label="Status">
-            <option value="">Any status</option>
-            <option value="active">Active</option>
-            <option value="blocked">Blocked</option>
-          </Select>
-          <Select value={filters.sort} onChange={(event) => setFilters({ sort: event.target.value })} aria-label="Sort">
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="spent-desc">Top spenders</option>
-            <option value="orders-desc">Most orders</option>
-            <option value="name">Name A–Z</option>
-          </Select>
-          <div className="flex gap-2">
-            <Field label="Joined from" className="flex-1"><Input type="date" value={filters.from} onChange={(event) => setFilters({ from: event.target.value })} /></Field>
-            <Field label="to" className="flex-1"><Input type="date" value={filters.to} onChange={(event) => setFilters({ to: event.target.value })} /></Field>
+        <div className="mb-5 space-y-3">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+            <SearchInput value={searchText} onChange={setSearchText} placeholder="Name, email or phone…" className="min-w-0 flex-1" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:shrink-0">
+              <Select value={filters.segment} onChange={(event) => setFilters({ segment: event.target.value })} aria-label="Segment" className="min-w-0 lg:w-44">
+                <option value="">All customers</option>
+                <option value="with-orders">Has ordered</option>
+                <option value="repeat">Repeat buyers</option>
+                <option value="no-orders">No orders yet</option>
+              </Select>
+              <Select value={filters.status} onChange={(event) => setFilters({ status: event.target.value })} aria-label="Status" className="min-w-0 lg:w-36">
+                <option value="">Any status</option>
+                <option value="active">Active</option>
+                <option value="blocked">Blocked</option>
+              </Select>
+              <Select value={filters.sort} onChange={(event) => setFilters({ sort: event.target.value })} aria-label="Sort" className="min-w-0 lg:w-40">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="spent-desc">Top spenders</option>
+                <option value="orders-desc">Most orders</option>
+                <option value="name">Name A–Z</option>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:max-w-md">
+            <Field label="Joined from" className="min-w-0"><Input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => setFilters({ from: event.target.value })} className="w-full min-w-0" /></Field>
+            <Field label="to" className="min-w-0"><Input type="date" value={filters.to} min={filters.from || undefined} onChange={(event) => setFilters({ to: event.target.value })} className="w-full min-w-0" /></Field>
           </div>
         </div>
 
