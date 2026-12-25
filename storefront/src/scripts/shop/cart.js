@@ -4,13 +4,14 @@ import { viewsOf, SECL, hasPrice, waAsk, sizeWord } from './products.js';
 import { ASKP, WA_NUM } from '../../data/catalog.js';
 import { wish, toggleWish } from './wishlist.js';
 import { openProduct } from './productViewer.js';
+import { playBagCollect } from './bagCollect.js';
 
 /* ---------- the bag ---------- */
 export var cart=[],dmode='bag';
 /* the saved bag is read once the published products are loaded: only products that are still on sale stay in it */
 export function restoreCart(){try{cart=JSON.parse(localStorage.getItem('adsBag2')||'[]').filter(function(r){return ITEMS[r.id]&&ITEMS[r.id].cols[r.ci]&&ITEMS[r.id].buy})}catch(e){cart=[]}}
 export function saveCart(){try{localStorage.setItem('adsBag2',JSON.stringify(cart))}catch(e){}window.dispatchEvent(new CustomEvent('cart:updated',{detail:cart}))}
-export function addToCart(it,ci,size,qty){
+export function addToCart(it,ci,size,qty,opts){
   if(!it.buy){
     if(!hasPrice(it)){toast(ASKP);window.open(waAsk(it),'_blank','noopener')}
     else toast(it.avail&&it.avail.status==='out_of_stock'?'Out of stock right now':'Ask in the shop or on WhatsApp for stock');
@@ -26,6 +27,11 @@ export function addToCart(it,ci,size,qty){
   }
   saveCart();
   renderCart();
+  if(!(opts&&opts.silent)){
+    var v=viewsOf(it,ci)[0];
+    var btn=(opts&&opts.trigger)||(document.activeElement&&document.activeElement.tagName==='BUTTON'?document.activeElement:null);
+    playBagCollect(v?v.f:'',btn);
+  }
   return true;
 }
 export function cartTotal(){return cart.reduce(function(s,r){return s+ITEMS[r.id].price*r.q},0)}

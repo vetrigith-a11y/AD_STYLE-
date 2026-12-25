@@ -101,7 +101,7 @@ $('v-add').onclick=function(){
 $('v-wishbtn').onclick=function(){toggleWish(vs.it.id)};
 $('v-wa').onclick=function(){
   if(!vs.size){toast('Please select a size');shake($('v-sizes'));return}
-  if(addToCart(vs.it,vs.ci,vs.size,vs.qty))window.dispatchEvent(new CustomEvent('checkout:open'));
+  if(addToCart(vs.it,vs.ci,vs.size,vs.qty,{silent:true}))window.dispatchEvent(new CustomEvent('checkout:open'));
 };
 $('v-full').onclick=function(e){e.preventDefault();openProduct(vs.it,vs.ci,false,vs.size)};
 $('vthumbs').addEventListener('click',function(e){var b=e.target.closest('[data-vi]');if(!b)return;vs.view=+b.dataset.vi;paintGallery()});
