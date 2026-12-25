@@ -395,9 +395,102 @@ function prep(id,g){
   });
   return {id:id,meshes:meshes,hide:hide,mats:mats,tex:null,slot:gslot};
 }
+var activeFades=[];
+var swapSeq={};
+var stageEl=app.querySelector('.st-stage');
+var swapFxEl=null;
+function ensureSwapFx(){
+  if(swapFxEl||!stageEl)return swapFxEl;
+  swapFxEl=document.createElement('div');
+  swapFxEl.className='st-swap-fx';
+  swapFxEl.setAttribute('aria-hidden','true');
+  stageEl.appendChild(swapFxEl);
+  return swapFxEl;
+}
+function triggerSwapFx(){
+  if(reduce)return;
+  var el=ensureSwapFx();
+  if(el){
+    el.classList.remove('run');
+    void el.offsetWidth;
+    el.classList.add('run');
+  }
+  E.sway={t0:performance.now(),dur:680};
+  E.act=performance.now();
+  wake();
+}
+function captureBaseMat(en){
+  en.mats.forEach(function(m){
+    if(!m.userData._baseMat){
+      m.userData._baseMat={
+        opacity:typeof m.opacity==='number'?m.opacity:1,
+        transparent:Boolean(m.transparent),
+        depthWrite:typeof m.depthWrite==='boolean'?m.depthWrite:true,
+      };
+    }
+  });
+}
+function setGarmentAlpha(en,alpha){
+  captureBaseMat(en);
+  var a=Math.max(0,Math.min(1,alpha));
+  en.alpha=a;
+  en.mats.forEach(function(m){
+    var b=m.userData._baseMat;
+    var nextTr=a>=0.999?b.transparent:true;
+    var nextDw=a>=0.999?b.depthWrite:(a>0.45?b.depthWrite:false);
+    var changed=m.transparent!==nextTr||m.depthWrite!==nextDw;
+    m.opacity=a>=0.999?b.opacity:b.opacity*a;
+    m.transparent=nextTr;
+    m.depthWrite=nextDw;
+    if(changed)m.needsUpdate=true;
+  });
+}
+function cancelFade(en){
+  if(!en)return;
+  for(var i=activeFades.length-1;i>=0;i--){
+    if(activeFades[i].en===en)activeFades.splice(i,1);
+  }
+}
+function animateGarmentFade(en,toAlpha,durMs,onDone){
+  if(!en)return;
+  cancelFade(en);
+  if(reduce||durMs<=0){
+    setGarmentAlpha(en,toAlpha);
+    if(onDone)onDone();
+    return;
+  }
+  var from=typeof en.alpha==='number'?en.alpha:(toAlpha>0.5?0:1);
+  activeFades.push({en:en,from:from,to:toAlpha,t0:performance.now(),dur:durMs,onDone:onDone||null});
+  E.act=performance.now();
+  wake();
+}
+function tickFades(now){
+  if(!activeFades.length)return false;
+  for(var i=activeFades.length-1;i>=0;i--){
+    var f=activeFades[i];
+    var k=Math.min(1,(now-f.t0)/f.dur);
+    var e=1-Math.pow(1-k,3);
+    setGarmentAlpha(f.en,f.from+(f.to-f.from)*e);
+    if(k>=1){
+      activeFades.splice(i,1);
+      if(f.onDone)f.onDone();
+    }
+  }
+  E.act=now;
+  return true;
+}
 function removeGarment(en){
+  cancelFade(en);
   var objects=en.roots?en.roots.map(function(root){return root.object}):en.meshes;
   objects.forEach(function(o){if(o.parent)o.parent.remove(o)});
+  setGarmentAlpha(en,1);
+}
+function detachGarmentSmooth(en,durMs){
+  if(!en)return;
+  animateGarmentFade(en,0,durMs||260,function(){
+    var stillWorn=SLOTS.some(function(s){return E.worn[s]===en});
+    if(!stillWorn)removeGarment(en);
+  });
 }
 function findFootBone(side,part){
   var exact=part+'_'+side;
@@ -765,18 +858,45 @@ E.sync=function(){
   if(!E.ready)return;
   SLOTS.forEach(function(s){
     var want=look[s],cur=E.worn[s];
-    if(cur&&cur.id!==want){removeGarment(cur);E.worn[s]=null}
-    if(!want||(E.worn[s]&&E.worn[s].id===want))return;
+    swapSeq[s]=(swapSeq[s]||0)+1;
+    var seq=swapSeq[s];
+    if(!want){
+      if(cur){E.worn[s]=null;detachGarmentSmooth(cur,260);triggerSwapFx()}
+      if(stageEl)stageEl.classList.remove('is-swapping');
+      return;
+    }
+    if(cur&&cur.id===want){
+      cancelFade(cur);
+      animateGarmentFade(cur,1,240);
+      if(stageEl)stageEl.classList.remove('is-swapping');
+      return;
+    }
+    // Keep the currently worn piece softly dimmed while the replacement loads so there is no blink.
+    if(cur){
+      animateGarmentFade(cur,0.42,180);
+    }
+    if(stageEl)stageEl.classList.add('is-swapping');
     getGarment(want).then(function(en){
-      if(look[s]!==want||(E.worn[s]&&E.worn[s].id===want))return;
+      if(swapSeq[s]!==seq||look[s]!==want)return;
+      if(stageEl)stageEl.classList.remove('is-swapping');
       var ms=modelSlot(want,en.slot);
       if(ms!==s){slotHint[want]=ms;look[s]=null;setLook(ms,want);repaint();E.sync();return}
-      if(E.worn[s])removeGarment(E.worn[s]);
+      var prev=E.worn[s];
+      if(prev&&prev!==en){
+        E.worn[s]=null;
+        detachGarmentSmooth(prev,280);
+      }
+      cancelFade(en);
       if(en.roots)en.roots.forEach(function(root){root.bone.add(root.object)});
       else en.meshes.forEach(function(m){E.rig.add(m)});
+      setGarmentAlpha(en,0);
       E.worn[s]=en;missing[want]=false;E.look3d();paintGrid();
+      animateGarmentFade(en,1,460);
+      triggerSwapFx();
     }).catch(function(err){
-      if(look[s]!==want)return;
+      if(swapSeq[s]!==seq||look[s]!==want)return;
+      if(stageEl)stageEl.classList.remove('is-swapping');
+      if(E.worn[s]){detachGarmentSmooth(E.worn[s],220);E.worn[s]=null}
       console.warn('[studio]',want,err);
       missing[want]=true;look[s]=null;saveLook();
       toast(err&&err.http===404?'The 3D model for '+ITEMS[want].name+' is not in the studio yet':ITEMS[want].name+': '+((err&&err.message)||'could not be loaded'));
@@ -840,8 +960,20 @@ function frame(now){
     E.cam.position.copy(E.ctl.target).add(new T.Vector3().setFromSphericalCoords(f.d+(t.d-f.d)*e,f.po+(t.po-f.po)*e,f.az+(t.az-f.az)*e));
     if(k>=1)E.tw=null;
   }
+  var fading=tickFades(now);
+  var swayOn=false;
+  if(E.sway&&E.rig){
+    var sk=Math.min(1,(now-E.sway.t0)/E.sway.dur);
+    if(sk<1){
+      E.rig.rotation.y=Math.sin(sk*Math.PI*2)*(1-sk)*0.055;
+      swayOn=true;
+    }else{
+      E.rig.rotation.y=0;
+      E.sway=null;
+    }
+  }
   var moved=E.ctl.update();
-  var busy=w||moved||E.drag||now-(E.act||0)<500;
+  var busy=w||moved||fading||swayOn||E.drag||now-(E.act||0)<500;
   if((busy||now-(E.lastR||0)>=32)&&!(window.__adsCovered&&window.__adsCovered())){E.lastR=now;E.r.render(E.scene,E.cam)}
   E.raf=requestAnimationFrame(frame);
 }

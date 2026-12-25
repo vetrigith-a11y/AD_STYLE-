@@ -6,6 +6,12 @@
 .st-app{--st-h:clamp(600px,calc(100vh - var(--nav) - 28px),840px);--st-h:clamp(600px,calc(100svh - var(--nav) - 28px),840px);position:relative;scroll-margin-top:calc(var(--nav) + 12px);margin-top:clamp(24px,3vw,40px);display:grid;grid-template-columns:minmax(0,1fr) clamp(380px,38vw,500px);height:var(--st-h);border:1px solid var(--line-d);border-radius:26px;overflow:hidden;background:#101012}
 .st-stage{position:relative;min-width:0;overflow:hidden;background:radial-gradient(120% 90% at 50% 36%,#efeeea 0%,#d5d3cd 46%,#aaa7a0 100%);color:#262523}
 .st-stage::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:linear-gradient(180deg,rgba(60,58,54,0),rgba(60,58,54,.22));pointer-events:none}
+.st-swap-fx{position:absolute;inset:0;z-index:2;pointer-events:none;opacity:0;background:linear-gradient(180deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.32) 44%,rgba(179,15,28,.16) 50%,rgba(255,255,255,0) 58%);transform:translateY(-100%)}
+.st-swap-fx.run{animation:stSwapSweep .68s cubic-bezier(.22,.8,.28,1) both}
+@keyframes stSwapSweep{0%{opacity:0;transform:translateY(-90%)}18%{opacity:.95}82%{opacity:.75}100%{opacity:0;transform:translateY(100%)}}
+.st-stage.is-swapping::before{content:"Changing outfit…";position:absolute;left:50%;bottom:44px;transform:translateX(-50%);z-index:4;padding:6px 14px;border-radius:999px;background:rgba(19,19,21,.78);color:#fff;font:500 10.5px var(--f-mono);letter-spacing:.12em;text-transform:uppercase;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);pointer-events:none;animation:stSwapPulse 1s ease-in-out infinite}
+@keyframes stSwapPulse{0%,100%{opacity:.72}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.st-swap-fx,.st-swap-fx.run,.st-stage.is-swapping::before{animation:none!important;display:none!important}}
 #st-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none;outline:none}
 #st-canvas:active{cursor:grabbing}
 .st-views{position:absolute;left:16px;top:16px;z-index:3;display:flex;gap:4px;padding:4px;border-radius:999px;background:rgba(250,250,248,.92);box-shadow:0 1px 0 rgba(0,0,0,.06)}
