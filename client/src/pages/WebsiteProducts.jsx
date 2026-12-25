@@ -13,6 +13,7 @@ import { useAuth } from "../lib/auth.jsx";
 import { money, num } from "../lib/format.js";
 import { useApi } from "../lib/hooks.js";
 import { useToast } from "../lib/toast.jsx";
+import { playError, playSuccess, playToggle } from "../lib/uiSound.js";
 
 /*
  * Website products (ad-styles-website), stored in SQL Server: database AD_STYLE_WEBSITE (API: /website-products).
@@ -415,6 +416,7 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
       });
       setUploadPct(100);
       setUploadDone(true);
+      playSuccess();
       onChange({ kind: value?.kind || "tryon", validated: false, glbUrl: res.file.url });
       setLastUploadInfo(res.file.syncStatus || res.file.verified ? {
         syncStatus: res.file.syncStatus || null,
@@ -434,6 +436,7 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
       if (productId) onSaved?.();
       setTimeout(() => setUploadDone(false), 1200);
     } catch (err) {
+      playError();
       toast.error(err);
     } finally {
       setBusy(false);
@@ -452,6 +455,7 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
       reload();
       if (productId) onSaved?.();
     } catch (err) {
+      playError();
       toast.error(err);
     } finally {
       setBusy(false);
@@ -727,7 +731,10 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
         publishTimer.current = null;
         setPublishPct(100);
         setPublishDone(true);
+        playSuccess();
         await new Promise((r) => setTimeout(r, 420));
+      } else {
+        playSuccess();
       }
       toast.success(continueToDiscovery
         ? "Draft saved. Upload a reference photo, then click Find images."
@@ -758,6 +765,7 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
       onSaved();
       onClose();
     } catch (err) {
+      playError();
       toast.error(err);
     } finally {
       setSaving(false);
@@ -1046,6 +1054,8 @@ export default function WebsiteProducts() {
   const [category, setCategory] = useState("");
   const [editing, setEditing] = useState(null);
   const [addingSigmaId, setAddingSigmaId] = useState(null);
+  const [togglingId, setTogglingId] = useState(null);
+  const [flashId, setFlashId] = useState(null);
   const { data, error, reload } = useApi("/website-products", { website: filter, websiteCategory: category || undefined, limit: 300 });
   const { data: addSigmaPreview } = useApi(addingSigmaId ? `/sigma/products/${encodeURIComponent(addingSigmaId)}` : null);
 
@@ -1062,12 +1072,21 @@ export default function WebsiteProducts() {
   }, [searchParams, setSearchParams, can]);
 
   const quick = async (product, patch, message) => {
+    const nextVisible = patch.websiteVisible;
+    playToggle(Boolean(nextVisible));
+    setTogglingId(product._id);
     try {
       await api.patch(`/website-products/${product._id}`, patch);
+      if (nextVisible) playSuccess();
+      setFlashId(product._id);
+      setTimeout(() => setFlashId((cur) => (cur === product._id ? null : cur)), 560);
       toast.success(message);
       reload();
     } catch (err) {
+      playError();
       toast.error(err);
+    } finally {
+      setTogglingId((cur) => (cur === product._id ? null : cur));
     }
   };
 
@@ -1114,9 +1133,29 @@ export default function WebsiteProducts() {
                   <Td>{p.model3d ? <Badge tone={p.model3d.validated ? "info" : "warn"}>{p.model3d.validated ? "3D ready" : "3D not checked"}</Badge> : <span className="text-ink-3">—</span>}</Td>
                   <Td>
                     {can("catalog:write") ? (
-                      <button type="button" onClick={() => quick(p, { websiteVisible: !p.websiteVisible }, p.websiteVisible ? `${p.displayName || p.name} hidden from the website.` : `${p.displayName || p.name} is now on the website.`)}
-                        className={cx("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 transition", p.websiteVisible ? "bg-ok/15 text-[#6fe0ad] ring-ok/30" : "bg-white/[0.04] text-ink-3 ring-white/10 hover:text-ink")}>
-                        {p.websiteVisible ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}{p.websiteVisible ? "Visible" : "Hidden"}
+                      <button
+                        type="button"
+                        data-ui-sound="custom"
+                        disabled={togglingId === p._id}
+                        aria-busy={togglingId === p._id || undefined}
+                        onClick={() => quick(p, { websiteVisible: !p.websiteVisible }, p.websiteVisible ? `${p.displayName || p.name} hidden from the website.` : `${p.displayName || p.name} is now on the website.`)}
+                        className={cx(
+                          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 transition-all duration-200 active:scale-95 disabled:opacity-75",
+                          p.websiteVisible
+                            ? "bg-ok/15 text-[#6fe0ad] ring-ok/30 hover:bg-ok/20"
+                            : "bg-white/[0.04] text-ink-3 ring-white/10 hover:bg-white/[0.09] hover:text-ink",
+                          togglingId === p._id && "ring-2 ring-accent/60",
+                          flashId === p._id && "ui-confirm-flash",
+                        )}
+                      >
+                        {togglingId === p._id ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : p.websiteVisible ? (
+                          <Eye className="size-3.5" />
+                        ) : (
+                          <EyeOff className="size-3.5" />
+                        )}
+                        {togglingId === p._id ? "Updating…" : p.websiteVisible ? "Visible" : "Hidden"}
                       </button>
                     ) : <Badge tone={p.websiteVisible ? "ok" : "neutral"}>{p.websiteVisible ? "Visible" : "Hidden"}</Badge>}
                   </Td>

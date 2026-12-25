@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, ImageOff, Loader2, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import { titleCase } from "../../lib/format.js";
+import { playDelete, playToggle } from "../../lib/uiSound.js";
 
 export const cx = (...classes) => classes.filter(Boolean).join(" ");
 
@@ -192,6 +193,7 @@ export function HoldToDeleteButton({
         firedRef.current = true;
         stop(false);
         setConfirmed(true);
+        playDelete();
         Promise.resolve(onConfirm?.()).finally(() => {
           setTimeout(() => {
             setConfirmed(false);
@@ -336,9 +338,13 @@ export function Toggle({ checked, onChange, label, description, disabled }) {
         id={id}
         type="button"
         role="switch"
+        data-ui-sound="custom"
         aria-checked={checked}
         disabled={disabled}
-        onClick={() => onChange(!checked)}
+        onClick={() => {
+          playToggle(!checked);
+          onChange(!checked);
+        }}
         className={cx("relative h-6 w-11 shrink-0 rounded-full transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50", checked ? "bg-gradient-to-r from-[#ff8a2a] to-[#ff6514]" : "bg-white/15")}
       >
         <motion.span layout transition={{ type: "spring", stiffness: 500, damping: 32 }} className={cx("absolute top-0.5 size-5 rounded-full bg-white shadow", checked ? "right-0.5" : "left-0.5")} />
