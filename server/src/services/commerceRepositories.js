@@ -383,32 +383,91 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return paymentDetailsColPromise;
   }
 
+  let variantSkuColPromise = null;
+  async function hasVariantSkuColumn(runner) {
+    if (!variantSkuColPromise) {
+      variantSkuColPromise = query(runner, driver, "SELECT COL_LENGTH(N'dbo.ProductVariantInventory', N'VariantSku') AS Len;")
+        .then((res) => res.recordset?.[0]?.Len != null)
+        .catch(() => {
+          variantSkuColPromise = null;
+          return false;
+        });
+    }
+    return variantSkuColPromise;
+  }
+
   async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn) {
-    const meta = await query(runner, driver, `SELECT TOP (2)
-        p.ProductId, p.WebsiteId, p.SigmaProductId, p.Name, p.DisplayName, p.Price, p.PriceConfirmed,
-        c.ColourId, c.Name AS ColourName, s.Size
-      FROM dbo.Products AS p
-      INNER JOIN dbo.ProductColours AS c ON c.ProductId = p.ProductId AND c.Name = @colour
-      INNER JOIN dbo.ProductSizes AS s ON s.ProductId = p.ProductId AND s.Size = @size
-      WHERE p.WebsiteId = @websiteId AND p.WebsiteVisible = 1 AND p.SigmaProductId IS NOT NULL;`, {
+    const productRes = await query(runner, driver, `SELECT TOP (1)
+        ProductId, WebsiteId, SigmaProductId, Name, DisplayName, Sku, Price, PriceConfirmed
+      FROM dbo.Products
+      WHERE WebsiteId = @websiteId AND WebsiteVisible = 1 AND SigmaProductId IS NOT NULL;`, {
       websiteId: [driver.NVarChar(80), item.productId],
+    });
+    const product = productRes.recordset?.[0];
+    if (!product) {
+      console.warn("[checkout] variant skip: product not found/visible", { websiteId: item.productId });
+      return false;
+    }
+    if (product.PriceConfirmed !== true || !(Number(product.Price) > 0)) {
+      throw commerceError("COMMERCE_PRICE_UNCONFIRMED", `${product.DisplayName || product.Name} has no confirmed online price.`);
+    }
+    const productId = Number(product.ProductId);
+
+    // Match exact colour row, or insert empty default colour only when the product has zero colour rows.
+    let colourRes = await query(runner, driver, `SELECT TOP (2) ColourId, Name
+      FROM dbo.ProductColours
+      WHERE ProductId = @productId AND Name = @colour;`, {
+      productId: [driver.Int, productId],
       colour: [driver.NVarChar(80), item.color],
+    });
+    if (!colourRes.recordset?.length && !item.color) {
+      const anyColour = await query(runner, driver, "SELECT COUNT_BIG(*) AS Cnt FROM dbo.ProductColours WHERE ProductId = @productId;", {
+        productId: [driver.Int, productId],
+      });
+      if (Number(anyColour.recordset?.[0]?.Cnt || 0) === 0) {
+        try {
+          colourRes = await query(runner, driver, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
+            OUTPUT INSERTED.ColourId, INSERTED.Name
+            VALUES (@productId, N'', N'#cccccc', N'', N'', 0);`, {
+            productId: [driver.Int, productId],
+          });
+        } catch (error) {
+          console.warn("[checkout] could not insert default ProductColours row", { websiteId: item.productId, code: error?.number || error?.code });
+          return false;
+        }
+      }
+    }
+    if (colourRes.recordset?.length !== 1) {
+      console.warn("[checkout] variant skip: colour mismatch", { websiteId: item.productId, colour: item.color, matches: colourRes.recordset?.length || 0 });
+      return false;
+    }
+    const colourId = Number(colourRes.recordset[0].ColourId);
+
+    const sizeRes = await query(runner, driver, `SELECT TOP (1) Size
+      FROM dbo.ProductSizes
+      WHERE ProductId = @productId AND Size = @size;`, {
+      productId: [driver.Int, productId],
       size: [driver.NVarChar(12), item.size],
     });
-    if (meta.recordset?.length !== 1) return false;
-    const row = meta.recordset[0];
-    if (row.PriceConfirmed !== true || !(Number(row.Price) > 0)) {
-      throw commerceError("COMMERCE_PRICE_UNCONFIRMED", `${row.DisplayName || row.Name} has no confirmed online price.`);
+    if (!sizeRes.recordset?.length) {
+      console.warn("[checkout] variant skip: size missing in ProductSizes", { websiteId: item.productId, size: item.size });
+      return false;
     }
+    const matchedSize = sizeRes.recordset[0].Size;
+
     const existing = await query(runner, driver, `SELECT TOP (1) VariantId, IsActive
       FROM dbo.ProductVariantInventory
       WHERE ProductId = @productId AND ColourId = @colourId AND Size = @size;`, {
-      productId: [driver.Int, Number(row.ProductId)],
-      colourId: [driver.Int, Number(row.ColourId)],
-      size: [driver.NVarChar(12), row.Size],
+      productId: [driver.Int, productId],
+      colourId: [driver.Int, colourId],
+      size: [driver.NVarChar(12), matchedSize],
     });
-    if (existing.recordset?.length) return false; // respect admin deactivation (IsActive = 0)
-    const sigmaId = requireText(row.SigmaProductId, "Sigma product ID", 16);
+    if (existing.recordset?.length) {
+      console.warn("[checkout] variant skip: existing variant inactive", { websiteId: item.productId, isActive: existing.recordset[0].IsActive });
+      return false;
+    }
+
+    const sigmaId = requireText(product.SigmaProductId, "Sigma product ID", 16);
     const liveRows = readLiveStockFn ? await readLiveStockFn([sigmaId]) : null;
     const matched = Array.isArray(liveRows)
       ? liveRows.find((entry) => String(entry?.id || "") === sigmaId)
@@ -420,17 +479,37 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     if (liveQty < item.quantity) {
       throw commerceError("COMMERCE_SIGMA_STOCK_INSUFFICIENT", `Only ${liveQty} left in stock right now.`);
     }
+
+    const includeSku = await hasVariantSkuColumn(runner);
+    const skuPart = String(product.Sku || product.WebsiteId || "ITEM").trim();
+    const colPart = String(item.color || "STD").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10) || "STD";
+    const variantSku = `${skuPart}-${colPart}-${matchedSize}`.slice(0, 60);
+
     try {
-      await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
-        VALUES (@productId, @colourId, @size, @onHandQty, 1);`, {
-        productId: [driver.Int, Number(row.ProductId)],
-        colourId: [driver.Int, Number(row.ColourId)],
-        size: [driver.NVarChar(12), row.Size],
-        onHandQty: [driver.Int, liveQty],
-      });
+      if (includeSku) {
+        await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
+          VALUES (@productId, @colourId, @size, @onHandQty, 1, @variantSku);`, {
+          productId: [driver.Int, productId],
+          colourId: [driver.Int, colourId],
+          size: [driver.NVarChar(12), matchedSize],
+          onHandQty: [driver.Int, liveQty],
+          variantSku: [driver.NVarChar(60), variantSku],
+        });
+      } else {
+        await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
+          VALUES (@productId, @colourId, @size, @onHandQty, 1);`, {
+          productId: [driver.Int, productId],
+          colourId: [driver.Int, colourId],
+          size: [driver.NVarChar(12), matchedSize],
+          onHandQty: [driver.Int, liveQty],
+        });
+      }
     } catch (error) {
       const code = Number(error?.number ?? error?.originalError?.number);
-      if (code !== 2627 && code !== 2601) throw error;
+      if (code !== 2627 && code !== 2601) {
+        console.warn("[checkout] variant insert failed", { websiteId: item.productId, code: code || error?.code, message: error?.message });
+        throw error;
+      }
     }
     return true;
   }
