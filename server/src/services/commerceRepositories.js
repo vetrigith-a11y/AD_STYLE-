@@ -1858,7 +1858,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           ORDER BY ${orderBy}
           OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;`, params),
         query(runner, driver, `SELECT COUNT_BIG(*) AS Total FROM dbo.Orders AS o ${where};`, countParams),
-        query(runner, driver, "SELECT Status, COUNT_BIG(*) AS Total FROM dbo.Orders GROUP BY Status;"),
+        query(runner, driver, "SELECT Status, COUNT_BIG(*) AS Total FROM dbo.Orders WHERE Status <> N'cancelled' AND PaymentStatus = N'paid' GROUP BY Status;"),
       ]);
       const rows = rowsResult.recordset || [];
       const itemsByOrder = new Map(rows.map((row) => [row.OrderId, []]));
@@ -3216,7 +3216,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           FROM dbo.Orders WHERE Status <> N'cancelled' AND PaymentStatus = N'paid' ${dateFilter}
           GROUP BY PaymentMethod ORDER BY SUM(Total) DESC;`, params),
         query(runner, driver, `SELECT Status, COUNT_BIG(*) AS Count, SUM(Total) AS Value
-          FROM dbo.Orders WHERE 1 = 1 ${dateFilter}
+          FROM dbo.Orders WHERE Status <> N'cancelled' AND PaymentStatus = N'paid' ${dateFilter}
           GROUP BY Status;`, params),
         query(runner, driver, `SELECT COALESCE(SUM(Total), 0) AS Value
           FROM dbo.Orders WHERE PaymentStatus = N'refunded' ${dateFilter};`, params),
