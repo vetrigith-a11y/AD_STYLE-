@@ -27,6 +27,11 @@ const parseTrustProxy = (value) => {
   if (raw === "false") return false;
   return raw;
 };
+const defaultClientOrigins = [
+  "https://www.adstyletrichy.com",
+  "https://adstyletrichy.com",
+  "https://ad-style-client.vercel.app",
+];
 const defaultAdminClientOrigins = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
@@ -41,7 +46,7 @@ export const env = {
   mongoUri: process.env.MONGODB_URI || "",
   jwtSecret: process.env.JWT_SECRET || "",
   sessionHours: Math.min(Math.max(Number(process.env.SESSION_HOURS) || 12, 1), 24 * 30),
-  clientOrigins: originList(process.env.CLIENT_ORIGIN),
+  clientOrigins: [...new Set([...defaultClientOrigins, ...originList(process.env.CLIENT_ORIGIN)])],
   adminClientOrigins: [...new Set([...defaultAdminClientOrigins, ...originList(process.env.ADMIN_CLIENT_ORIGINS)])],
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   publicUrl: (process.env.PUBLIC_URL || "").replace(/\/+$/, ""),
