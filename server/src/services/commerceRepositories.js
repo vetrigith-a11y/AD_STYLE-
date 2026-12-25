@@ -1819,6 +1819,10 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         filters.push("o.PaymentStatus = @paymentStatus");
         params.paymentStatus = [driver.NVarChar(20), paymentStatus];
       }
+      if (!status && !paymentStatus) {
+        // Default Orders view shows only fully payment-confirmed, non-cancelled orders.
+        filters.push("o.Status <> N'cancelled' AND o.PaymentStatus = N'paid'");
+      }
       if (from) {
         const fromDate = new Date(from);
         if (Number.isNaN(fromDate.getTime())) throw new TypeError("Order start date is invalid.");
@@ -2405,6 +2409,12 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
             });
             await coupons.redeemForOrder(id, { transaction: tx });
             paymentNote = "Payment confirmed; reserved inventory committed.";
+            await insertNotification(tx, {
+              type: "order",
+              title: "New paid online order",
+              message: `${order.orderNumber} from ${order.customerSnapshot?.name || "Customer"} · ₹${Number(order.total || 0).toLocaleString("en-IN")}`,
+              link: `/orders/${id}`,
+            });
           } else {
             await releaseOrderReservations(tx, id, "payment_after_cancel");
             await coupons.redeemForOrder(id, { transaction: tx });
@@ -2777,12 +2787,6 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
             expiresAt: [driver.DateTime2(3), expiresAt],
           });
         }
-        await insertNotification(tx, {
-          type: "order",
-          title: "New online order",
-          message: `${orderNumber} from ${customerName} · ₹${total.toLocaleString("en-IN")}`,
-          link: `/orders/${orderId}`,
-        });
         const createdOrder = await orders.getById(orderId, { transaction: tx });
         return { order: createdOrder, reservationExpiresAt: expiresAt };
       });
@@ -2906,7 +2910,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           MIN(o.CreatedAt) AS FirstOrderAt
         FROM (VALUES ${values.join(", ")}) AS requested(CustomerId)
         LEFT JOIN dbo.CustomerBusinessProfiles AS profile ON profile.CustomerId = requested.CustomerId
-        LEFT JOIN dbo.Orders AS o ON o.CustomerId = requested.CustomerId AND o.Status <> N'cancelled'
+        LEFT JOIN dbo.Orders AS o ON o.CustomerId = requested.CustomerId AND o.Status <> N'cancelled' AND o.PaymentStatus = N'paid'
         GROUP BY requested.CustomerId, profile.Notes;`, params);
       return (result.recordset || []).map((row) => ({
         customerId: String(row.CustomerId).toLowerCase(),
@@ -2931,16 +2935,19 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       const runner = await getPool();
       const [orders, products] = await Promise.all([
         query(runner, driver, `SELECT
-            COALESCE(SUM(CASE WHEN Status <> N'cancelled' THEN Total ELSE 0 END), 0) AS AllTimeRevenue,
+            COALESCE(SUM(CASE WHEN Status <> N'cancelled' AND PaymentStatus = N'paid' THEN Total ELSE 0 END), 0) AS AllTimeRevenue,
             COALESCE(SUM(CASE WHEN CreatedAt >= @currentFrom AND CreatedAt < @now
-              AND Status <> N'cancelled' THEN Total ELSE 0 END), 0) AS CurrentRevenue,
+              AND Status <> N'cancelled' AND PaymentStatus = N'paid' THEN Total ELSE 0 END), 0) AS CurrentRevenue,
             COALESCE(SUM(CASE WHEN CreatedAt >= @previousFrom AND CreatedAt < @currentFrom
-              AND Status <> N'cancelled' THEN Total ELSE 0 END), 0) AS PreviousRevenue,
-            COUNT_BIG(*) AS AllOrders,
-            SUM(CASE WHEN CreatedAt >= @currentFrom AND CreatedAt < @now THEN CONVERT(bigint, 1) ELSE 0 END) AS CurrentOrders,
-            SUM(CASE WHEN CreatedAt >= @previousFrom AND CreatedAt < @currentFrom THEN CONVERT(bigint, 1) ELSE 0 END) AS PreviousOrders,
-            SUM(CASE WHEN CreatedAt < @currentFrom THEN CONVERT(bigint, 1) ELSE 0 END) AS HasOlderOrders,
-            SUM(CASE WHEN Status = N'pending' THEN CONVERT(bigint, 1) ELSE 0 END) AS PendingOrders
+              AND Status <> N'cancelled' AND PaymentStatus = N'paid' THEN Total ELSE 0 END), 0) AS PreviousRevenue,
+            SUM(CASE WHEN Status <> N'cancelled' AND PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS AllOrders,
+            SUM(CASE WHEN CreatedAt >= @currentFrom AND CreatedAt < @now
+              AND Status <> N'cancelled' AND PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS CurrentOrders,
+            SUM(CASE WHEN CreatedAt >= @previousFrom AND CreatedAt < @currentFrom
+              AND Status <> N'cancelled' AND PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS PreviousOrders,
+            SUM(CASE WHEN CreatedAt < @currentFrom
+              AND Status <> N'cancelled' AND PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS HasOlderOrders,
+            SUM(CASE WHEN Status = N'pending' AND PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS PendingOrders
           FROM dbo.Orders;`, {
           currentFrom: [driver.DateTime2(3), currentStart],
           previousFrom: [driver.DateTime2(3), previousStart],
@@ -2997,8 +3004,8 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         return `(@key${index}, @start${index}, @end${index})`;
       });
       const result = await query(await getPool(), driver, `SELECT b.BucketKey,
-          COUNT_BIG(o.OrderId) AS Orders,
-          COALESCE(SUM(CASE WHEN o.Status <> N'cancelled' THEN o.Total ELSE 0 END), 0) AS Revenue,
+          SUM(CASE WHEN o.OrderId IS NOT NULL AND o.Status <> N'cancelled' AND o.PaymentStatus = N'paid' THEN CONVERT(bigint, 1) ELSE 0 END) AS Orders,
+          COALESCE(SUM(CASE WHEN o.Status <> N'cancelled' AND o.PaymentStatus = N'paid' THEN o.Total ELSE 0 END), 0) AS Revenue,
           SUM(CASE WHEN o.Status = N'cancelled' THEN CONVERT(bigint, 1) ELSE 0 END) AS Cancelled
         FROM (VALUES ${values.join(", ")}) AS b(BucketKey, StartsAt, EndsAt)
         LEFT JOIN dbo.Orders AS o ON o.CreatedAt >= b.StartsAt AND o.CreatedAt < b.EndsAt
@@ -3017,7 +3024,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         throw new TypeError(`The SQL sales report does not support the configured time zone "${timeZone}".`);
       }
       const params = {};
-      const filters = ["o.Status <> N'cancelled'"];
+      const filters = ["o.Status <> N'cancelled'", "o.PaymentStatus = N'paid'"];
       if (from) {
         filters.push("o.CreatedAt >= @fromDate");
         params.fromDate = [driver.DateTime2(3), requireValidDate(from, "Report start")];
@@ -3074,7 +3081,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         FROM dbo.Orders AS o
         INNER JOIN dbo.OrderItems AS i ON i.OrderId = o.OrderId
         LEFT JOIN dbo.WebsiteCategories AS c ON c.Slug = i.Category
-        WHERE o.Status <> N'cancelled' ${dateFilter}
+        WHERE o.Status <> N'cancelled' AND o.PaymentStatus = N'paid' ${dateFilter}
         GROUP BY i.Category, c.Name
         ORDER BY SUM(i.LineTotal) DESC;`, params);
       return (result.recordset || []).map((row) => ({
@@ -3096,7 +3103,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
               MAX(i.Image) AS SnapshotImage, MAX(i.Category) AS SnapshotCategory
           FROM dbo.Orders AS o
           INNER JOIN dbo.OrderItems AS i ON i.OrderId = o.OrderId
-          WHERE o.Status <> N'cancelled' ${dateFilter}
+          WHERE o.Status <> N'cancelled' AND o.PaymentStatus = N'paid' ${dateFilter}
           GROUP BY i.WebsiteId
         )
         SELECT TOP (@limit) s.WebsiteId,
@@ -3151,7 +3158,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
               SUM(i.LineTotal) AS Revenue
           FROM dbo.Orders AS o
           INNER JOIN dbo.OrderItems AS i ON i.OrderId = o.OrderId
-          WHERE o.Status <> N'cancelled' ${where}
+          WHERE o.Status <> N'cancelled' AND o.PaymentStatus = N'paid' ${where}
           GROUP BY i.WebsiteId
         )
         SELECT p.LegacyProductId, p.ProductId, p.WebsiteId, p.Name, p.DisplayName, p.Sku,
@@ -3204,9 +3211,9 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
             COALESCE(SUM(CASE WHEN PaymentStatus = N'paid' THEN Total ELSE 0 END), 0) AS Paid,
             COALESCE(SUM(CASE WHEN PaymentStatus = N'pending' THEN Total ELSE 0 END), 0) AS Outstanding,
             COUNT_BIG(*) AS Orders
-          FROM dbo.Orders WHERE Status <> N'cancelled' ${dateFilter};`, params),
+          FROM dbo.Orders WHERE Status <> N'cancelled' AND PaymentStatus = N'paid' ${dateFilter};`, params),
         query(runner, driver, `SELECT PaymentMethod AS Method, SUM(Total) AS Revenue, COUNT_BIG(*) AS Orders
-          FROM dbo.Orders WHERE Status <> N'cancelled' ${dateFilter}
+          FROM dbo.Orders WHERE Status <> N'cancelled' AND PaymentStatus = N'paid' ${dateFilter}
           GROUP BY PaymentMethod ORDER BY SUM(Total) DESC;`, params),
         query(runner, driver, `SELECT Status, COUNT_BIG(*) AS Count, SUM(Total) AS Value
           FROM dbo.Orders WHERE 1 = 1 ${dateFilter}

@@ -803,7 +803,8 @@ describe("commerce repositories", () => {
     assert.equal(pool.calls.filter((call) => /INSERT dbo\.PaymentTransactions/.test(call.statement)).length, 1);
     assert.equal(pool.calls.filter((call) => /INSERT dbo\.OrderReservations/.test(call.statement)).length, 1);
     assert.equal(pool.calls.find((call) => /INSERT dbo\.OrderReservations/.test(call.statement)).inputs.lineNo.value, 0);
-    assert.equal(pool.calls.filter((call) => /INSERT dbo\.AdminNotifications/.test(call.statement)).length, 1);
+    // Unpaid checkout start must NOT create a premature Admin notification until payment is confirmed.
+    assert.equal(pool.calls.filter((call) => /INSERT dbo\.AdminNotifications/.test(call.statement)).length, 0);
     assert.equal(pool.transactions[0].committed, true);
     assert.equal(pool.transactions[0].rolledBack, false);
   });
