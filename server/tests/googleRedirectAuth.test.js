@@ -64,12 +64,12 @@ test("google redirect start redirects with not_configured when secret missing", 
   });
 });
 
-test("google redirect start sets HttpOnly Lax state cookie and blocks open redirect returnTo", async () => {
+test("google redirect start uses allowlisted Referer origin and sets HttpOnly Lax state cookie", async () => {
   env.jwtSecret = "x".repeat(40);
   env.googleClientId = "test-client-id.apps.googleusercontent.com";
   env.googleClientSecret = "test-client-secret-value";
   env.googleRedirectUri = "";
-  env.clientOrigins = ["https://www.adstyletrichy.com"];
+  env.clientOrigins = ["https://ad-style-client.vercel.app"];
   env.cookieSecure = true;
   const app = await createApp();
   await withServer(app, async (baseUrl) => {
@@ -78,7 +78,8 @@ test("google redirect start sets HttpOnly Lax state cookie and blocks open redir
       {
         redirect: "manual",
         headers: {
-          "x-forwarded-host": "www.adstyletrichy.com",
+          referer: "https://www.adstyletrichy.com/shirts",
+          "x-forwarded-host": "ad-style-adminserver-production.up.railway.app",
           "x-forwarded-proto": "https",
         },
       },

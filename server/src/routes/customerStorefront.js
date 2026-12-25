@@ -60,6 +60,17 @@ function allowedOAuthOrigins() {
 function resolveGoogleRedirectUri(req) {
   if (env.googleRedirectUri) return env.googleRedirectUri;
   const allow = allowedOAuthOrigins();
+  // Prefer the allowlisted browser Referer origin so the callback matches the exact
+  // storefront domain that holds the HttpOnly state cookie (even across Vercel rewrites).
+  const rawReferer = String(req.get("referer") || "").trim();
+  if (rawReferer) {
+    try {
+      const refOrigin = new URL(rawReferer).origin;
+      if (allow.includes(refOrigin)) return `${refOrigin}${GOOGLE_OAUTH_CALLBACK_PATH}`;
+    } catch {
+      // ignore invalid Referer
+    }
+  }
   const rawFwdHost = String(req.get("x-forwarded-host") || "").split(",")[0].trim();
   const rawHost = rawFwdHost || String(req.get("host") || "").trim();
   const rawProto = String(req.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
@@ -72,7 +83,9 @@ function resolveGoogleRedirectUri(req) {
       // fall through to primary configured origin
     }
   }
-  const fallback = env.clientOrigins[0] || "https://www.adstyletrichy.com";
+  const fallback = allow.includes("https://www.adstyletrichy.com")
+    ? "https://www.adstyletrichy.com"
+    : (env.clientOrigins[0] || "https://www.adstyletrichy.com");
   return `${fallback}${GOOGLE_OAUTH_CALLBACK_PATH}`;
 }
 
