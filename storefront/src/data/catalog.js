@@ -28,13 +28,16 @@ export var NOPHOTO='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg 
    "models/x.glb"  -> this site's public/assets/models/x.glb
    "/uploads/x.jpg" -> uploaded in the admin, served by the admin API
    https:// links stay as they are. */
+function hasControlChar(s){for(var i=0;i<s.length;i++){if(s.charCodeAt(i)<32)return true}return false}
 export function srcOf(u){
-  u=String(u||'');
-  if(/^https?:\/\//.test(u))return u;
-  if(/^\/assets\//.test(u))return u.replace(/\.(?:jpe?g|png)$/i,'.webp');
-  if(/^img\//.test(u))return '/assets/images/'+u.slice(4);
-  if(/^models\//.test(u))return '/assets/models/'+u.slice(7);
-  if(u.charAt(0)==='/'){var full=API_BASE+u;return /\.glb$/i.test(u)&&/^\/api\/public\/website\/models\//.test(u)?full+'?v=30a23c5':full}
+  u=String(u||'').trim();
+  if(!u||hasControlChar(u))return '';
+  if(/^https:\/\//i.test(u))return u;
+  if(import.meta.env.DEV&&/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(u))return u;
+  if(/^\/assets\//.test(u)&&!u.includes('..'))return u.replace(/\.(?:jpe?g|png)$/i,'.webp');
+  if(/^img\//.test(u)&&!u.includes('..'))return '/assets/images/'+u.slice(4);
+  if(/^models\//.test(u)&&!u.includes('..'))return '/assets/models/'+u.slice(7);
+  if(u.charAt(0)==='/'&&u.charAt(1)!=='/'&&u.indexOf('\\')<0&&!u.includes('..')){var full=API_BASE+u;return /\.glb$/i.test(u)&&/^\/api\/public\/website\/models\//.test(u)?full+'?v=30a23c5':full}
   return '';
 }
 
