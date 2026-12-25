@@ -380,6 +380,24 @@ const clean = (v) => {
   return t && t !== "-" ? t : "";
 };
 
+/**
+ * Filters out Sigma prices/rates/codes (e.g. "950", "1499", "₹799") that occasionally appear
+ * in `Trans_Inventory_SOM.Comments6` or `Master_Batch.Size`, while keeping genuine garment sizes
+ * (letters S/M/L/XL/XXL, waist 26–50, shoe UK 3–15 / EU 35–48, collar 34–52, FREE, M-XL, etc.).
+ */
+export function isRealSize(value) {
+  const s = clean(value);
+  if (!s) return false;
+  if (/^(FREE|FS|FREE\s*SIZE|ONE\s*SIZE|OS|ALL|NONE|-)$/i.test(s)) return !/^(ALL|NONE|-)$/i.test(s);
+  if (/[₹]|^(?:RS|INR)\.?\s*\d/i.test(s)) return false;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    // Reject prices/codes like 950, 799, 1499, 100, 0, 1, 2. Valid numeric sizes: 3–52 (UK shoe, waist, collar, EU).
+    return Number.isFinite(n) && n >= 3 && n <= 52 && (Number.isInteger(n) || (n >= 3 && n <= 15 && (n * 2) % 1 === 0));
+  }
+  return /^(?:XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|(?:UK|US|EU)\s*\d{1,2}(?:\.5)?|(?:XXS|XS|S|M|L|XL|XXL)\s*[-/]\s*(?:XS|S|M|L|XL|XXL|[2-6]XL)|\d{2}\s*[-/]\s*\d{2})$/i.test(s);
+}
+
 /** Pure batch/size grouping helper: keeps every (colour, size) combination strictly separate. */
 export function buildBatchSummary(exactRows, masterMap, batchTableReadableFlag = false) {
   const source = masterMap.size > 0 ? "Master_Batch" : "ledger";
@@ -387,9 +405,11 @@ export function buildBatchSummary(exactRows, masterMap, batchTableReadableFlag =
     const m = masterMap.get(r.BatchNo);
     const inQty = Number(r.inQty ?? 0);
     const outQty = Number(r.outQty ?? 0);
-    const masterSize = clean(m?.Size);
+    const rawMasterSize = clean(m?.Size);
+    const masterSize = isRealSize(rawMasterSize) ? rawMasterSize : "";
     const masterColour = clean(m?.Colour);
-    const fallbackSize = clean(r.ledgerSize);
+    const rawFallbackSize = clean(r.ledgerSize);
+    const fallbackSize = isRealSize(rawFallbackSize) ? rawFallbackSize : "";
     const fallbackColour = clean(r.ledgerColour);
     const size = masterSize || fallbackSize;
     const colour = masterColour || fallbackColour;

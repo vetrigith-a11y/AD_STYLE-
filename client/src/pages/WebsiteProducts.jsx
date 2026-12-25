@@ -124,6 +124,25 @@ function compareSizes(a, b) {
 
 const isRealColour = (c) => c && !/^(ALL|-|NONE|NEUTRAL)$/i.test(c.trim());
 
+/** Mirrors server sigma.js: rejects prices/codes like "950" or "₹799" while keeping valid apparel, pant, and shoe sizes. */
+const isRealSize = (value) => {
+  const s = String(value ?? "").trim();
+  if (!s) return false;
+  if (/^(FREE|FS|FREE\s*SIZE|ONE\s*SIZE|OS)$/i.test(s)) return true;
+  if (/^(ALL|NONE|-)$/i.test(s) || /[₹]|^(?:RS|INR)\.?\s*\d/i.test(s)) return false;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n >= 3 && n <= 52 && (Number.isInteger(n) || (n >= 3 && n <= 15 && (n * 2) % 1 === 0));
+  }
+  return /^(?:XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|(?:UK|US|EU)\s*\d{1,2}(?:\.5)?|(?:XXS|XS|S|M|L|XL|XXL)\s*[-/]\s*(?:XS|S|M|L|XL|XXL|[2-6]XL)|\d{2}\s*[-/]\s*\d{2})$/i.test(s);
+};
+
+const sizePresetsFor = (category) => {
+  if (category === "trousers" || category === "jeans") return ["28", "30", "32", "34", "36", "38", "40", "42"];
+  if (category === "shoes") return ["6", "7", "8", "9", "10", "11"];
+  return ["S", "M", "L", "XL", "XXL", "3XL"];
+};
+
 function sigmaFormOf(product) {
   const details = [];
   if (product.name && product.shortName && product.name !== product.shortName) details.push({ label: "Model", value: product.name });
@@ -601,7 +620,7 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
     const filterColour = selectedColourTab && selectedColourTab !== "__ALL__" ? selectedColourTab.toUpperCase() : null;
     const m = new Map();
     for (const g of sigmaBatches.sizes) {
-      if (!g.size) continue;
+      if (!isRealSize(g.size)) continue;
       if (filterColour && String(g.colour || "").trim().toUpperCase() !== filterColour) continue;
       m.set(g.size, (m.get(g.size) || 0) + g.stock);
     }
@@ -631,10 +650,13 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
       if (guessed) patch.websiteCategory = guessed;
     }
     if (!form.websiteSizes.length && sigmaColourSizes.length) {
-      const uniqueSizes = [...new Map(sigmaColourSizes.filter((s) => s.size).map((s) => [s.size, s])).values()];
-      const inStock = sigmaColourSizes.filter((s) => s.size && s.stock > 0).map((s) => s.size);
-      const chosenSizes = inStock.length ? [...new Set(inStock)] : uniqueSizes.map((s) => s.size);
-      patch.websiteSizes = chosenSizes.sort(compareSizes).map((size) => ({ size }));
+      const validSizes = sigmaColourSizes.filter((s) => isRealSize(s.size));
+      if (validSizes.length) {
+        const uniqueSizes = [...new Map(validSizes.map((s) => [s.size, s])).values()];
+        const inStock = validSizes.filter((s) => s.stock > 0).map((s) => s.size);
+        const chosenSizes = inStock.length ? [...new Set(inStock)] : uniqueSizes.map((s) => s.size);
+        patch.websiteSizes = chosenSizes.sort(compareSizes).map((size) => ({ size }));
+      }
     }
     if (!form.colours.length && sigmaColours.length) {
       const inStock = sigmaColours.filter((c) => c.stock > 0);
@@ -845,12 +867,22 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
           <div>
             <CardHeader
               title="Sizes & colour-wise live stock"
-              subtitle={sigmaColourSizes.length
+              subtitle={sigmaSizes.length
                 ? `Grouped by exact colour + size (${sigmaBatches?.source === "Master_Batch" ? "Master_Batch" : "bill-line fallback"}). Tap a size to offer it on the website.`
-                : sigmaLive ? "Sigma has no sizes recorded for this product. Add sizes manually." : "Loading sizes from Sigma…"}
+                : sigmaLive ? "Sigma has no valid garment sizes for this product. Tap sizes below (or add manually) to offer on the website." : "Loading sizes from Sigma…"}
               className="mb-2"
-              actions={!sigmaColourSizes.length && <Button size="sm" variant="ghost" icon={Plus} onClick={() => set({ websiteSizes: [...form.websiteSizes, { size: "" }] })}>Add size</Button>}
+              actions={!sigmaSizes.length && <Button size="sm" variant="ghost" icon={Plus} onClick={() => set({ websiteSizes: [...form.websiteSizes, { size: "" }] })}>Add size</Button>}
             />
+            {form.websiteSizes.some((s) => s.size && !isRealSize(s.size)) && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn/10 px-3 py-2 text-xs text-[#ffd27a] ring-1 ring-warn/25">
+                <span>
+                  Ignored non-size value(s) from Sigma ({form.websiteSizes.filter((s) => s.size && !isRealSize(s.size)).map((s) => s.size).join(", ")}). Tap proper sizes like {sizePresetsFor(form.websiteCategory).slice(0, 4).join(", ")}.
+                </span>
+                <Button size="sm" variant="ghost" onClick={() => set({ websiteSizes: form.websiteSizes.filter((s) => !s.size || isRealSize(s.size)) })}>
+                  Remove invalid
+                </Button>
+              </div>
+            )}
             {sigmaBatches && (sigmaBatches.withoutSize > 0 || sigmaBatches.withoutColour > 0) && (
               <p className="mb-2 rounded-xl bg-warn/10 px-3 py-2 text-xs text-[#ffd27a] ring-1 ring-warn/25">
                 {sigmaBatches.withoutSize > 0 ? `${num(sigmaBatches.withoutSize)} batch(es) have no size recorded. ` : ""}
@@ -887,13 +919,29 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
                 })}
               </div>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {form.websiteSizes.map((s, i) => (
-                  <div key={i} className="flex items-center gap-1 rounded-xl bg-white/[0.04] p-1.5 ring-1 ring-white/[0.07]">
-                    <Input className="w-16" value={s.size} maxLength={12} placeholder="Size" onChange={(e) => set({ websiteSizes: form.websiteSizes.map((x, j) => (j === i ? { ...x, size: e.target.value } : x)) })} />
-                    <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove size ${s.size}`} onClick={() => set({ websiteSizes: form.websiteSizes.filter((_, j) => j !== i) })} />
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {sizePresetsFor(form.websiteCategory).map((preset) => {
+                    const on = hasSize(preset);
+                    return (
+                      <button key={preset} type="button" onClick={() => toggleSize(preset)} aria-pressed={on}
+                        className={cx("min-w-[58px] rounded-xl px-3 py-2 text-center ring-1 transition",
+                          on ? "bg-accent/20 ring-accent/60" : "bg-white/[0.03] ring-white/[0.08] hover:bg-white/[0.07]")}>
+                        <p className={cx("text-sm font-semibold", on ? "text-ink" : "text-ink-2")}>{preset}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                {form.websiteSizes.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {form.websiteSizes.map((s, i) => (
+                      <div key={i} className="flex items-center gap-1 rounded-xl bg-white/[0.04] p-1.5 ring-1 ring-white/[0.07]">
+                        <Input className="w-16" value={s.size} maxLength={12} placeholder="Size" onChange={(e) => set({ websiteSizes: form.websiteSizes.map((x, j) => (j === i ? { ...x, size: e.target.value } : x)) })} />
+                        <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove size ${s.size}`} onClick={() => set({ websiteSizes: form.websiteSizes.filter((_, j) => j !== i) })} />
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
           </div>
