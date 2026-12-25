@@ -1,0 +1,16 @@
+{
+  "name": "AD STYLES — Men's Wear & Footwear, Trichy",
+  "short_name": "AD STYLES",
+  "description": "Men's dress shop in Tennur, Trichy. Shop shirts, T-shirts, trousers, jeans and shoes with 3D virtual try-on.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0b0a",
+  "theme_color": "#0c0b0a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

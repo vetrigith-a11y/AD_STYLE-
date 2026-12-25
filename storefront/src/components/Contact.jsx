@@ -17,10 +17,12 @@ export default function Contact() {
             <div><dt>Shop</dt><dd>AD STYLES</dd></div>
             <div><dt>Address</dt><dd>Tennur, Trichy<br />Tamil Nadu</dd></div>
             <div><dt>Phone</dt><dd className="phone"><span id="ph">+91 89735 45849</span><button className="btn sm" type="button" id="copy-ph">Copy</button></dd></div>
+            <div><dt>Instagram</dt><dd><a href="https://www.instagram.com/adstyles_official" target="_blank" rel="noopener noreferrer">@adstyles_official</a></dd></div>
             <div className="cact">
               <a className="btn solid" href="tel:+918973545849">Call now</a>{' '}
-              <a className="btn" href="https://wa.me/918973545849" target="_blank" rel="noopener">WhatsApp</a>{' '}
-              <a className="btn" href="https://www.google.com/maps/search/?api=1&query=AD%20STYLES%20Tennur%20Trichy%20Tamil%20Nadu" target="_blank" rel="noopener">Directions</a>
+              <a className="btn" href="https://wa.me/918973545849" target="_blank" rel="noopener noreferrer">WhatsApp</a>{' '}
+              <a className="btn" href="https://maps.google.com/maps/search/AD%20Styles/@10.81703558,78.68194353,17z?hl=en" target="_blank" rel="noopener noreferrer">Directions</a>{' '}
+              <a className="btn" href="https://www.instagram.com/adstyles_official" target="_blank" rel="noopener noreferrer">Instagram</a>
             </div>
           </dl>
         </div>
