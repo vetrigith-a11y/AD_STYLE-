@@ -4,7 +4,10 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import { AuthProvider } from "./lib/auth.jsx";
 import { ToastProvider } from "./lib/toast.jsx";
+import { installGlobalUiFeedback } from "./lib/uiSound.js";
 import "./index.css";
+
+installGlobalUiFeedback();
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>
