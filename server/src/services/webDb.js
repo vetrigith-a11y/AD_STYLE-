@@ -619,4 +619,81 @@ export async function ensureDefaultProductColour(productId) {
   return inserted[0] || null;
 }
 
+/** Idempotently insert a missing ProductVariantInventory row using adstyle_website_app (db_datawriter). */
+export async function ensureProductVariantInventory({ productId, colourId, size, onHandQty, variantSku }) {
+  const pid = Number(productId);
+  const cid = Number(colourId);
+  const qty = Number(onHandQty);
+  const sz = S(size, 12);
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(cid) || cid <= 0 || !sz || !Number.isSafeInteger(qty) || qty < 0) {
+    return null;
+  }
+  const pool = await getWebPool();
+  const existing = await q(pool, `SELECT TOP (1) VariantId, IsActive
+    FROM dbo.ProductVariantInventory
+    WHERE ProductId = @pid AND ColourId = @cid AND Size = @sz`, {
+    pid: [sql.Int, pid],
+    cid: [sql.Int, cid],
+    sz: [sql.NVarChar(12), sz],
+  });
+  if (existing.length) return existing[0];
+  const colCheck = await q(pool, "SELECT COL_LENGTH(N'dbo.ProductVariantInventory', N'VariantSku') AS Len");
+  const hasSkuCol = colCheck[0]?.Len != null;
+  const safeSku = S(variantSku || `WEB-${pid}-${sz}`, 60) || `WEB-${pid}-${sz}`;
+  try {
+    const inserted = hasSkuCol
+      ? await q(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
+          OUTPUT INSERTED.VariantId, INSERTED.IsActive
+          VALUES (@pid, @cid, @sz, @qty, 1, @sku)`, {
+        pid: [sql.Int, pid],
+        cid: [sql.Int, cid],
+        sz: [sql.NVarChar(12), sz],
+        qty: [sql.Int, qty],
+        sku: [sql.NVarChar(60), safeSku],
+      })
+      : await q(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
+          OUTPUT INSERTED.VariantId, INSERTED.IsActive
+          VALUES (@pid, @cid, @sz, @qty, 1)`, {
+        pid: [sql.Int, pid],
+        cid: [sql.Int, cid],
+        sz: [sql.NVarChar(12), sz],
+        qty: [sql.Int, qty],
+      });
+    return inserted[0] || null;
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const retry = await q(pool, `SELECT TOP (1) VariantId, IsActive
+        FROM dbo.ProductVariantInventory
+        WHERE ProductId = @pid AND ColourId = @cid AND Size = @sz`, {
+        pid: [sql.Int, pid],
+        cid: [sql.Int, cid],
+        sz: [sql.NVarChar(12), sz],
+      });
+      return retry[0] || null;
+    }
+    throw error;
+  }
+}
+
+/** Idempotently ensure CheckoutLocks rows exist for the given { resourceType, resourceKey } pairs. */
+export async function ensureCheckoutLocks(resources) {
+  const list = Array.isArray(resources) ? resources : [];
+  if (!list.length) return;
+  const pool = await getWebPool();
+  for (const r of list) {
+    const rType = S(r?.resourceType, 12);
+    const rKey = S(r?.resourceKey, 80);
+    if (!rType || !rKey) continue;
+    try {
+      await q(pool, `IF NOT EXISTS (SELECT 1 FROM dbo.CheckoutLocks WHERE ResourceType = @rt AND ResourceKey = @rk)
+        INSERT dbo.CheckoutLocks (ResourceType, ResourceKey, TouchedAt) VALUES (@rt, @rk, SYSUTCDATETIME())`, {
+        rt: [sql.VarChar(12), rType],
+        rk: [sql.NVarChar(80), rKey],
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+    }
+  }
+}
+
 export { sql };

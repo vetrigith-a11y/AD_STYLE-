@@ -396,7 +396,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return variantSkuColPromise;
   }
 
-  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn = null) {
+  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn = null, ensureVariantInventoryFn = null) {
     const productRes = await query(runner, driver, `SELECT TOP (1)
         ProductId, WebsiteId, SigmaProductId, Name, DisplayName, Sku, Price, PriceConfirmed
       FROM dbo.Products
@@ -485,29 +485,39 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       throw commerceError("COMMERCE_SIGMA_STOCK_INSUFFICIENT", `Only ${liveQty} left in stock right now.`);
     }
 
-    const includeSku = await hasVariantSkuColumn(runner);
     const skuPart = String(product.Sku || product.WebsiteId || "ITEM").trim();
     const colPart = String(item.color || "STD").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10) || "STD";
     const variantSku = `${skuPart}-${colPart}-${matchedSize}`.slice(0, 60);
 
     try {
-      if (includeSku) {
-        await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
-          VALUES (@productId, @colourId, @size, @onHandQty, 1, @variantSku);`, {
-          productId: [driver.Int, productId],
-          colourId: [driver.Int, colourId],
-          size: [driver.NVarChar(12), matchedSize],
-          onHandQty: [driver.Int, liveQty],
-          variantSku: [driver.NVarChar(60), variantSku],
+      if (ensureVariantInventoryFn) {
+        await ensureVariantInventoryFn({
+          productId,
+          colourId,
+          size: matchedSize,
+          onHandQty: liveQty,
+          variantSku,
         });
       } else {
-        await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
-          VALUES (@productId, @colourId, @size, @onHandQty, 1);`, {
-          productId: [driver.Int, productId],
-          colourId: [driver.Int, colourId],
-          size: [driver.NVarChar(12), matchedSize],
-          onHandQty: [driver.Int, liveQty],
-        });
+        const includeSku = await hasVariantSkuColumn(runner);
+        if (includeSku) {
+          await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
+            VALUES (@productId, @colourId, @size, @onHandQty, 1, @variantSku);`, {
+            productId: [driver.Int, productId],
+            colourId: [driver.Int, colourId],
+            size: [driver.NVarChar(12), matchedSize],
+            onHandQty: [driver.Int, liveQty],
+            variantSku: [driver.NVarChar(60), variantSku],
+          });
+        } else {
+          await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
+            VALUES (@productId, @colourId, @size, @onHandQty, 1);`, {
+            productId: [driver.Int, productId],
+            colourId: [driver.Int, colourId],
+            size: [driver.NVarChar(12), matchedSize],
+            onHandQty: [driver.Int, liveQty],
+          });
+        }
       }
     } catch (error) {
       const code = Number(error?.number ?? error?.originalError?.number);
@@ -519,7 +529,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return true;
   }
 
-  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null, ensureDefaultColourFn = null } = {}) {
+  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null, ensureDefaultColourFn = null, ensureVariantInventoryFn = null } = {}) {
     const options = normalizeCheckoutOptions(items);
     const resolved = [];
     for (const item of options) {
@@ -548,7 +558,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       });
       let result = await fetchVariant();
       if (result.recordset?.length === 0 && autoSeedFromSigma) {
-        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn);
+        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn, ensureVariantInventoryFn);
         if (seeded) result = await fetchVariant();
       }
       if (result.recordset?.length !== 1) {
@@ -2644,6 +2654,9 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       liveStock,
       readLiveStock,
       ensureDefaultColour,
+      ensureVariantInventory,
+      ensureLocks,
+      fallbackSettings,
       reservationExpiresAt,
       testMode = false,
       notes = "",
@@ -2662,7 +2675,15 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         autoSeedFromSigma: true,
         readLiveStockFn: liveReader,
         ensureDefaultColourFn: ensureDefaultColour || null,
+        ensureVariantInventoryFn: ensureVariantInventory || null,
       });
+      if (ensureLocks) {
+        const lockResources = [
+          ...[...new Set(initiallyResolved.map((item) => item.sigmaProductId))].map((resourceKey) => ({ resourceType: "sigma", resourceKey })),
+          ...[...new Set(initiallyResolved.map((item) => String(item.variantId)))].map((resourceKey) => ({ resourceType: "variant", resourceKey })),
+        ];
+        await ensureLocks(lockResources);
+      }
 
       return transactions.run(async (tx) => {
         await lockCheckoutResources(tx, initiallyResolved);
@@ -2678,7 +2699,19 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
           ? await readLiveStock([...new Set(resolved.map((item) => item.sigmaProductId))])
           : liveStock;
         await assertCheckoutAvailability(tx, resolved, currentLiveStock, now);
-        const settings = await getCheckoutSettings(tx);
+        let settings;
+        try {
+          settings = await getCheckoutSettings(tx);
+        } catch (error) {
+          if (error?.code === "COMMERCE_SETTINGS_MISSING" && fallbackSettings) {
+            settings = {
+              shippingFee: requireMoney(fallbackSettings.shippingFee, "SQL shipping fee"),
+              freeShippingThreshold: requireMoney(fallbackSettings.freeShippingThreshold, "SQL free-shipping threshold"),
+            };
+          } else {
+            throw error;
+          }
+        }
         const subtotal = Math.round((resolved.reduce((sum, item) => sum + item.lineTotal, 0) + Number.EPSILON) * 100) / 100;
         const shippingFee = settings.freeShippingThreshold > 0 && subtotal >= settings.freeShippingThreshold
           ? 0

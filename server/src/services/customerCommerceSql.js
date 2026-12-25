@@ -1,7 +1,7 @@
 import { createCommerceRepositories } from "./commerceRepositories.js";
 import { env } from "../config/env.js";
 import { stockByIds } from "./sigma.js";
-import { ensureDefaultProductColour } from "./webDb.js";
+import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductVariantInventory } from "./webDb.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 
 export function createCustomerCommerceSqlService({
@@ -9,6 +9,8 @@ export function createCustomerCommerceSqlService({
   normalizeItems = async (items) => items,
   readSigmaStock = stockByIds,
   ensureDefaultColour = ensureDefaultProductColour,
+  ensureVariantInventory = ensureProductVariantInventory,
+  ensureLocks = ensureCheckoutLocks,
   reservationMinutes = env.checkoutReservationMinutes,
 } = {}) {
   async function normalizeAndPersist(customerId, items, operation) {
@@ -226,12 +228,25 @@ export function createCustomerCommerceSqlService({
     async createCustomerOrder({ customer, items, shippingAddress, testMode = false, notes = "" }) {
       try {
         const reservationExpiresAt = new Date(Date.now() + reservationMinutes * 60_000);
+        let fallbackSettings = null;
+        try {
+          const storeSettings = await repositories.settings.getStore();
+          fallbackSettings = {
+            shippingFee: Number(storeSettings?.shippingFee) || 0,
+            freeShippingThreshold: Number(storeSettings?.freeShippingAbove ?? storeSettings?.freeShippingThreshold) || 0,
+          };
+        } catch {
+          fallbackSettings = { shippingFee: 0, freeShippingThreshold: 0 };
+        }
         return await repositories.checkout.createCustomerOrder({
           customer,
           items,
           shippingAddress,
           readLiveStock: readSigmaStock,
           ensureDefaultColour,
+          ensureVariantInventory,
+          ensureLocks,
+          fallbackSettings,
           reservationExpiresAt,
           testMode,
           notes,
