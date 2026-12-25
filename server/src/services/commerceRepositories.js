@@ -383,11 +383,63 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return paymentDetailsColPromise;
   }
 
-  async function resolveCheckoutItems(items, runner) {
+  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn) {
+    const meta = await query(runner, driver, `SELECT TOP (2)
+        p.ProductId, p.WebsiteId, p.SigmaProductId, p.Name, p.DisplayName, p.Price, p.PriceConfirmed,
+        c.ColourId, c.Name AS ColourName, s.Size
+      FROM dbo.Products AS p
+      INNER JOIN dbo.ProductColours AS c ON c.ProductId = p.ProductId AND c.Name = @colour
+      INNER JOIN dbo.ProductSizes AS s ON s.ProductId = p.ProductId AND s.Size = @size
+      WHERE p.WebsiteId = @websiteId AND p.WebsiteVisible = 1 AND p.SigmaProductId IS NOT NULL;`, {
+      websiteId: [driver.NVarChar(80), item.productId],
+      colour: [driver.NVarChar(80), item.color],
+      size: [driver.NVarChar(12), item.size],
+    });
+    if (meta.recordset?.length !== 1) return false;
+    const row = meta.recordset[0];
+    if (row.PriceConfirmed !== true || !(Number(row.Price) > 0)) {
+      throw commerceError("COMMERCE_PRICE_UNCONFIRMED", `${row.DisplayName || row.Name} has no confirmed online price.`);
+    }
+    const existing = await query(runner, driver, `SELECT TOP (1) VariantId, IsActive
+      FROM dbo.ProductVariantInventory
+      WHERE ProductId = @productId AND ColourId = @colourId AND Size = @size;`, {
+      productId: [driver.Int, Number(row.ProductId)],
+      colourId: [driver.Int, Number(row.ColourId)],
+      size: [driver.NVarChar(12), row.Size],
+    });
+    if (existing.recordset?.length) return false; // respect admin deactivation (IsActive = 0)
+    const sigmaId = requireText(row.SigmaProductId, "Sigma product ID", 16);
+    const liveRows = readLiveStockFn ? await readLiveStockFn([sigmaId]) : null;
+    const matched = Array.isArray(liveRows)
+      ? liveRows.find((entry) => String(entry?.id || "") === sigmaId)
+      : null;
+    const liveQty = Number(matched?.stock);
+    if (!matched || !Number.isSafeInteger(liveQty) || liveQty < 0) {
+      throw commerceError("COMMERCE_SIGMA_STOCK_UNVERIFIED", "Live stock could not be confirmed. Please try again.");
+    }
+    if (liveQty < item.quantity) {
+      throw commerceError("COMMERCE_SIGMA_STOCK_INSUFFICIENT", `Only ${liveQty} left in stock right now.`);
+    }
+    try {
+      await query(runner, driver, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
+        VALUES (@productId, @colourId, @size, @onHandQty, 1);`, {
+        productId: [driver.Int, Number(row.ProductId)],
+        colourId: [driver.Int, Number(row.ColourId)],
+        size: [driver.NVarChar(12), row.Size],
+        onHandQty: [driver.Int, liveQty],
+      });
+    } catch (error) {
+      const code = Number(error?.number ?? error?.originalError?.number);
+      if (code !== 2627 && code !== 2601) throw error;
+    }
+    return true;
+  }
+
+  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null } = {}) {
     const options = normalizeCheckoutOptions(items);
     const resolved = [];
     for (const item of options) {
-      const result = await query(runner, driver, `SELECT TOP (2)
+      const fetchVariant = () => query(runner, driver, `SELECT TOP (2)
           p.ProductId, p.WebsiteId, p.SigmaProductId, p.WebsiteCategory, p.Name, p.DisplayName, p.Sku,
           p.Price, p.PriceConfirmed, v.VariantId, c.Name AS ColourName, v.Size,
           COALESCE(colourImage.Src, cardImage.Src, N'') AS Image
@@ -410,6 +462,11 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         colour: [driver.NVarChar(80), item.color],
         size: [driver.NVarChar(12), item.size],
       });
+      let result = await fetchVariant();
+      if (result.recordset?.length === 0 && autoSeedFromSigma) {
+        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn);
+        if (seeded) result = await fetchVariant();
+      }
       if (result.recordset?.length !== 1) {
         throw commerceError("COMMERCE_PRODUCT_OPTION_UNAVAILABLE", "A product in your bag is no longer available.");
       }
@@ -418,6 +475,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         throw commerceError("COMMERCE_PRICE_UNCONFIRMED", `${row.DisplayName || row.Name} has no confirmed online price.`);
       }
       const unitPrice = requireMoney(row.Price, "Catalogue price");
+      const rawColour = String(row.ColourName ?? "").trim();
       resolved.push({
         productId: requireInteger(row.ProductId, "SQL product ID", { min: 1, max: 2_147_483_647 }),
         websiteId: requireText(row.WebsiteId, "Website product ID", 80),
@@ -425,9 +483,9 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         sigmaProductId: requireText(row.SigmaProductId, "Sigma product ID", 16),
         category: requireText(row.WebsiteCategory, "Website category", 60, { allowEmpty: true }),
         name: requireText(row.DisplayName || row.Name, "Product name", 160),
-        sku: requireText(row.Sku, "Product SKU", 40),
+        sku: requireText(row.Sku || row.WebsiteId, "Product SKU", 40),
         image: requireText(row.Image || "", "Product image", 500, { allowEmpty: true }),
-        colourName: requireText(row.ColourName, "Product colour", 80),
+        colourName: requireText(rawColour || "Default", "Product colour", 80),
         size: requireText(row.Size, "Product size", 12),
         quantity: item.quantity,
         unitPrice,
@@ -2514,7 +2572,11 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         throw new TypeError("Reservation expiry must be a future date.");
       }
       const options = normalizeCheckoutOptions(items);
-      const initiallyResolved = await resolveCheckoutItems(options, await getPool());
+      const liveReader = readLiveStock || (() => Promise.resolve(liveStock));
+      const initiallyResolved = await resolveCheckoutItems(options, await getPool(), {
+        autoSeedFromSigma: true,
+        readLiveStockFn: liveReader,
+      });
 
       return transactions.run(async (tx) => {
         await lockCheckoutResources(tx, initiallyResolved);
