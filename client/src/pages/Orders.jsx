@@ -2,7 +2,7 @@ import { Download, Plus, ShoppingBag, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  Button, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, Pagination, SearchInput, Segmented, Select, StatusBadge,
+  Button, EmptyState, ErrorState, Field, GlassCard, HoldToDeleteButton, Input, PageHeader, Pagination, SearchInput, Segmented, Select, StatusBadge,
   Table, TableSkeleton, Td, Th, Tr,
 } from "../components/ui/primitives.jsx";
 import { api } from "../lib/api.js";
@@ -21,10 +21,41 @@ export default function Orders() {
   const [filters, setFilters] = useUrlFilters(DEFAULTS);
   const [searchText, setSearchText] = useSearchFilter(filters, setFilters);
   const [exporting, setExporting] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deletingAll, setDeletingAll] = useState(false);
   const { data, error, loading, reload } = useApi("/orders", { ...filters, limit: 15 });
   const counts = data?.statusCounts || {};
   const totalAll = Object.values(counts).reduce((sum, n) => sum + n, 0);
   const filtered = Boolean(filters.search || filters.status || filters.paymentStatus || filters.from || filters.to);
+  const canDeleteOrder = can("catalog:delete");
+  const canDeleteAll = can("settings:write");
+
+  const deleteOrder = async (order) => {
+    setDeletingId(order._id);
+    try {
+      await api.del(`/orders/${order._id}`);
+      toast.success(`Order ${order.orderNumber} deleted.`);
+      reload();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const deleteAllOrders = async () => {
+    setDeletingAll(true);
+    try {
+      const result = await api.del("/orders");
+      const count = Number(result?.deletedCount || 0);
+      toast.success(count ? `Deleted ${count} order${count === 1 ? "" : "s"}.` : "No orders to delete.");
+      reload();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setDeletingAll(false);
+    }
+  };
 
   const exportCsv = async () => {
     setExporting(true);
@@ -44,6 +75,18 @@ export default function Orders() {
         subtitle={data ? `${num(data.total)} order${data.total === 1 ? "" : "s"}${filtered ? " match your filters" : ""}` : "All orders"}
         actions={
           <>
+            {canDeleteAll && (
+              <HoldToDeleteButton
+                label="Hold to delete all"
+                busyLabel="Deleting all…"
+                size="md"
+                durationMs={1500}
+                busy={deletingAll}
+                disabled={deletingAll || !totalAll}
+                title={totalAll ? "Press and hold to permanently delete all orders" : "No orders to delete"}
+                onConfirm={deleteAllOrders}
+              />
+            )}
             {can("reports:read") && <Button icon={Download} onClick={exportCsv} loading={exporting}>Export CSV</Button>}
             {can("orders:write") && <Link to="/orders/new"><Button variant="primary" icon={Plus}>Create order</Button></Link>}
           </>
@@ -127,7 +170,23 @@ export default function Orders() {
                       </p>
                     </Td>
                     <Td><StatusBadge status={order.status} /></Td>
-                    <Td align="right"><Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); navigate(`/orders/${order._id}`); }}>View details</Button></Td>
+                    <Td align="right">
+                      <div className="inline-flex items-center justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); navigate(`/orders/${order._id}`); }}>View details</Button>
+                        {canDeleteOrder && (
+                          <HoldToDeleteButton
+                            label="Hold to delete"
+                            busyLabel="Deleting…"
+                            size="sm"
+                            durationMs={1150}
+                            busy={deletingId === order._id}
+                            disabled={deletingAll || Boolean(deletingId && deletingId !== order._id)}
+                            title={`Press and hold to delete ${order.orderNumber}`}
+                            onConfirm={() => deleteOrder(order)}
+                          />
+                        )}
+                      </div>
+                    </Td>
                   </Tr>
                 ))}
               </tbody>

@@ -44,12 +44,37 @@ export async function sha256File(file) {
  *   2. PUT  <presignedUrl>  (credentials: "omit", no cookies)
  *   3. POST /website-products/files/:sigmaId/verify
  */
+function putFileWithProgress(url, { method = "PUT", headers, file, onProgress }) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.withCredentials = false; // never send admin cookies to R2
+    if (headers && typeof headers === "object") {
+      for (const [k, v] of Object.entries(headers)) {
+        if (k.toLowerCase() === "host" || k.toLowerCase() === "content-length") continue;
+        xhr.setRequestHeader(k, String(v));
+      }
+    }
+    xhr.upload.onprogress = (event) => {
+      if (typeof onProgress === "function" && event.lengthComputable && event.total > 0) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Direct upload to Cloudflare R2 failed. Check network/CORS settings and try again."));
+    xhr.onload = () => {
+      resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status });
+    };
+    xhr.send(file);
+  });
+}
+
 export async function uploadAssetDirect({
   sigmaId,
   kind,
   file,
   apiClient,
   fetchImpl = fetch,
+  onProgress,
 }) {
   if (!sigmaId) throw new Error("Missing Sigma product ID.");
   if (!file) throw new Error("Choose a file to upload.");
@@ -63,7 +88,9 @@ export async function uploadAssetDirect({
     throw new Error(kind === "model" ? "Choose a .glb file." : "Only JPG, PNG, WebP or AVIF images are allowed.");
   }
 
+  onProgress?.(4);
   const sha256 = await sha256File(file);
+  onProgress?.(10);
   const basePath = `/website-products/files/${encodeURIComponent(sigmaId)}`;
   const target = await apiClient.post(`${basePath}/upload-url`, {
     kind,
@@ -74,6 +101,7 @@ export async function uploadAssetDirect({
   });
 
   if (target?.alreadyStored && target?.file?.url) {
+    onProgress?.(100);
     return {
       verified: true,
       duplicate: true,
@@ -92,12 +120,21 @@ export async function uploadAssetDirect({
 
   let putRes;
   try {
-    putRes = await fetchImpl(target.uploadUrl, {
-      method: target.method || "PUT",
-      headers: target.headers || { "content-type": contentType },
-      body: file,
-      credentials: "omit", // never send admin cookies to R2
-    });
+    if (typeof onProgress === "function" && fetchImpl === fetch && typeof XMLHttpRequest !== "undefined") {
+      putRes = await putFileWithProgress(target.uploadUrl, {
+        method: target.method || "PUT",
+        headers: target.headers || { "content-type": contentType },
+        file,
+        onProgress: (uploadPct) => onProgress(12 + Math.round(uploadPct * 0.78)),
+      });
+    } else {
+      putRes = await fetchImpl(target.uploadUrl, {
+        method: target.method || "PUT",
+        headers: target.headers || { "content-type": contentType },
+        body: file,
+        credentials: "omit", // never send admin cookies to R2
+      });
+    }
   } catch {
     throw new Error("Direct upload to Cloudflare R2 failed. Check network/CORS settings and try again.");
   }
@@ -105,6 +142,7 @@ export async function uploadAssetDirect({
     throw new Error(`Direct upload to Cloudflare R2 failed (HTTP ${putRes.status}).`);
   }
 
+  onProgress?.(92);
   const verified = await apiClient.post(`${basePath}/verify`, {
     kind,
     key: target.key,
@@ -114,6 +152,7 @@ export async function uploadAssetDirect({
   if (!verified?.verified || !verified?.file?.url) {
     throw new Error("Upload verification failed. Do NOT delete your local file yet.");
   }
+  onProgress?.(100);
   return {
     ...verified,
     mode: "direct_r2",
@@ -131,18 +170,19 @@ export async function uploadAssetWithFallback({
   apiClient,
   fetchImpl = fetch,
   fallbackUpload,
+  onProgress,
 }) {
   if (sigmaId) {
     try {
-      return await uploadAssetDirect({ sigmaId, kind, file, apiClient, fetchImpl });
+      return await uploadAssetDirect({ sigmaId, kind, file, apiClient, fetchImpl, onProgress });
     } catch (err) {
       if (err?.status === 503 && typeof fallbackUpload === "function") {
-        const res = await fallbackUpload();
+        const res = await fallbackUpload(onProgress);
         return { ...res, mode: "proxy_fallback" };
       }
       throw err;
     }
   }
-  const res = await fallbackUpload();
+  const res = await fallbackUpload(onProgress);
   return { ...res, mode: "proxy_fallback" };
 }

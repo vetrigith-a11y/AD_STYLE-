@@ -30,7 +30,6 @@ async function request(method, path, { body, params, raw } = {}) {
     response = await fetch(`${BASE}${path}${toQuery(params)}`, {
       method,
       credentials: "same-origin",
-      cache: method === "GET" ? "no-store" : undefined,
       headers: body && !isForm ? { "Content-Type": "application/json" } : undefined,
       body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
     });
@@ -41,11 +40,7 @@ async function request(method, path, { body, params, raw } = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith("/auth/login")) onUnauthorized();
-    // No error message in the reply = the admin API did not answer (stopped or restarting), not a real server error.
-    const fallback = response.status >= 500
-      ? `The admin server did not respond (HTTP ${response.status}). It may be restarting: wait a few seconds and try again. If it keeps happening, check that the admin API is running.`
-      : `Request failed (${response.status}).`;
-    throw new ApiError(response.status, data.error || fallback, data.fields);
+    throw new ApiError(response.status, data.error || `Request failed (${response.status}).`, data.fields);
   }
   return data;
 }
@@ -62,11 +57,40 @@ export const api = {
     const data = await request("POST", path, { body: form });
     return data.files;
   },
-  /** Sends one file as multipart field `field` (e.g. a .glb 3D model). */
-  uploadFile: async (path, file, field = "file", method = "PUT") => {
+  /** Sends one file as multipart field `field` (e.g. a .glb 3D model), with optional upload progress callback. */
+  uploadFile: async (path, file, field = "file", method = "PUT", { onProgress } = {}) => {
     const form = new FormData();
     form.append(field, file);
-    return request(method, path, { body: form });
+    if (typeof onProgress !== "function" || typeof XMLHttpRequest === "undefined") {
+      return request(method, path, { body: form });
+    }
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, `${BASE}${path}`);
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+      xhr.onerror = () => reject(new ApiError(0, "Cannot reach the server. Check that the admin API is running."));
+      xhr.onload = () => {
+        let data = {};
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve(data);
+          return;
+        }
+        if (xhr.status === 401 && !path.startsWith("/auth/login")) onUnauthorized();
+        reject(new ApiError(xhr.status, data.error || `Request failed (${xhr.status}).`, data.fields));
+      };
+      xhr.send(form);
+    });
   },
   download: async (path, params, fallbackName) => {
     const response = await request("GET", path, { params, raw: true });

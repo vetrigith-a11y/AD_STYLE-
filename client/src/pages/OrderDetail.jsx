@@ -1,9 +1,9 @@
 import { motion } from "framer-motion";
 import { ArrowLeft, Ban, CheckCircle2, CreditCard, ExternalLink, MapPin, NotebookPen, Package, Printer, Truck, User } from "lucide-react";
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
-import { Button, CardHeader, cx, ErrorState, Field, GlassCard, Input, PageHeader, Select, Skeleton, StatusBadge, Textarea, Thumb } from "../components/ui/primitives.jsx";
+import { Button, CardHeader, cx, ErrorState, Field, GlassCard, HoldToDeleteButton, Input, PageHeader, Select, Skeleton, StatusBadge, Textarea, Thumb } from "../components/ui/primitives.jsx";
 import { api } from "../lib/api.js";
 import { useAuth } from "../lib/auth.jsx";
 import { ORDER_STATUSES, PAYMENT_STATUSES } from "../lib/constants.js";
@@ -162,13 +162,16 @@ function Progress({ status }) {
 
 export default function OrderDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { can } = useAuth();
   const toast = useToast();
   const { data, error, reload, setData } = useApi(`/orders/${id}`);
   const [target, setTarget] = useState(null);
   const [modal, setModal] = useState(null);
   const [notes, setNotes] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const canWrite = can("orders:write");
+  const canDelete = can("catalog:delete");
 
   if (error) return <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard>;
   if (!data) return <div className="space-y-5"><Skeleton className="h-10 w-64" /><Skeleton className="h-24" /><div className="grid gap-5 xl:grid-cols-3"><Skeleton className="h-96 xl:col-span-2" /><Skeleton className="h-96" /></div></div>;
@@ -188,6 +191,18 @@ export default function OrderDetail() {
     }
   };
 
+  const deleteOrder = async () => {
+    setDeleting(true);
+    try {
+      await api.del(`/orders/${order._id}`);
+      toast.success(`Order ${order.orderNumber} deleted.`);
+      navigate("/orders");
+    } catch (err) {
+      toast.error(err);
+      setDeleting(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -197,6 +212,17 @@ export default function OrderDetail() {
           <>
             <Link to="/orders"><Button variant="ghost" icon={ArrowLeft}>Orders</Button></Link>
             <Link to={`/orders/${order._id}/invoice`} target="_blank"><Button icon={Printer}>Invoice</Button></Link>
+            {canDelete && (
+              <HoldToDeleteButton
+                label="Hold to delete"
+                busyLabel="Deleting…"
+                size="md"
+                durationMs={1200}
+                busy={deleting}
+                title={`Press and hold to delete ${order.orderNumber}`}
+                onConfirm={deleteOrder}
+              />
+            )}
           </>
         }
       />
