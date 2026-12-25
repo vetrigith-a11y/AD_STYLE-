@@ -337,6 +337,7 @@ export default function CustomerModals() {
           try {
             const verified = await customerRequest('/api/public/customer/payments/verify', {
               method: 'POST',
+              timeoutMs: 45000,
               body: JSON.stringify(response),
             });
             localStorage.removeItem('adsBag2');
@@ -398,6 +399,7 @@ export default function CustomerModals() {
     try {
       const result = await customerRequest('/api/public/customer/payments/orders', {
         method: 'POST',
+        timeoutMs: 45000,
         body: JSON.stringify({
           items: apiCart(cartRows()),
           shippingAddress: {
