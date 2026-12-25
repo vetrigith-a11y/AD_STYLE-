@@ -418,14 +418,30 @@ export function Badge({ tone = "neutral", children, dot, className }) {
 
 const STATUS_TONES = {
   pending: "warn", confirmed: "info", processing: "violet", shipped: "accent", delivered: "ok", cancelled: "bad",
-  paid: "ok", failed: "bad", refunded: "neutral",
+  manual_review: "bad",
+  paid: "ok", authorized: "info", refund_pending: "warn", failed: "bad", refunded: "neutral",
+  paid_sql_sync_pending: "warn", sql_sync_in_progress: "info", synced_to_sql: "ok",
+  sql_sync_failed_retry: "warn", paid_stock_conflict_manual_review: "bad",
   published: "ok", draft: "neutral",
   live: "ok", scheduled: "info", expired: "neutral", exhausted: "warn", inactive: "neutral",
   approved: "ok", hidden: "neutral",
   active: "ok", blocked: "bad",
   in: "ok", low: "warn", out: "bad",
 };
-const STATUS_LABELS = { in: "In stock", low: "Low stock", out: "Out of stock", pending: "Pending" };
+const STATUS_LABELS = {
+  in: "In stock",
+  low: "Low stock",
+  out: "Out of stock",
+  pending: "Pending",
+  manual_review: "Manual review",
+  authorized: "Authorized",
+  refund_pending: "Refund pending",
+  paid_sql_sync_pending: "SQL sync pending",
+  sql_sync_in_progress: "Syncing to SQL",
+  synced_to_sql: "Synced to SQL",
+  sql_sync_failed_retry: "Sync retry pending",
+  paid_stock_conflict_manual_review: "Stock conflict",
+};
 
 export function StatusBadge({ status, label }) {
   return <Badge tone={STATUS_TONES[status] || "neutral"} dot>{label || STATUS_LABELS[status] || titleCase(status)}</Badge>;

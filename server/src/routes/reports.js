@@ -9,10 +9,17 @@ import { asyncHandler, HttpError, parseDate } from "../utils/http.js";
 import { variantRows } from "./inventory.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
-import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
+import { isCommerceSqlUnavailable, offlineCloudCheckoutEnabled } from "../config/customerCommerce.js";
+import {
+  fetchCloudFallbackOrderDocs,
+  fetchUnsyncedCloudOrders,
+  mergeCloudIntoSalesDaily,
+  mergeOnlineOrders,
+} from "../services/onlineOrdersAggregator.js";
+import { requireCommerceSqlOrOfflineCloud } from "../middleware/requireCommerceSql.js";
 
 const router = Router();
-router.use(requireCommerceSql);
+router.use(requireCommerceSqlOrOfflineCloud);
 
 /** RFC 4180 CSV with formula-injection protection for spreadsheet apps. */
 function toCsv(headers, rows) {
@@ -57,6 +64,9 @@ const REPORTS = {
     rows: (range) => Order.find(range).sort({ createdAt: -1 }).lean(),
     headers: [
       { label: "Order", value: (order) => order.orderNumber },
+      { label: "Channel", value: (order) => order.orderType || "ONLINE" },
+      { label: "Source", value: (order) => order.source || "SQL_LIVE" },
+      { label: "Sync status", value: (order) => order.syncStatusLabel || "Synced to SQL" },
       { label: "Date", value: (order) => order.createdAt },
       { label: "Customer", value: (order) => order.customerSnapshot.name },
       { label: "Email", value: (order) => order.customerSnapshot.email },
@@ -174,23 +184,34 @@ async function sqlCustomerReportRows(range) {
 }
 
 async function sqlReportRows(type, reportRange, from, to) {
+  const tz = process.env.STORE_TIMEZONE || "Asia/Kolkata";
   if (type === "sales") {
-    return customerCommerceSql.salesDailyReport({
-      from,
-      to,
-      timeZone: process.env.STORE_TIMEZONE || "Asia/Kolkata",
-    });
+    let sqlRows = [];
+    try {
+      sqlRows = await customerCommerceSql.salesDailyReport({ from, to, timeZone: tz });
+    } catch (error) {
+      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+    }
+    if (!offlineCloudCheckoutEnabled()) return sqlRows;
+    const unsynced = await fetchUnsyncedCloudOrders({ from, to });
+    return mergeCloudIntoSalesDaily({ sqlRows, unsyncedCloudOrders: unsynced, timeZone: tz });
   }
   if (type === "products") return customerCommerceSql.productPerformance({ from, to });
   if (type === "customers") return sqlCustomerReportRows(reportRange);
   if (type === "orders") {
-    const rows = [];
-    for (let page = 1; ; page += 1) {
-      const result = await customerCommerceSql.listAdminOrders({ from, to, page, limit: 100 });
-      rows.push(...result.items);
-      if (page >= result.pages) break;
+    const sqlRows = [];
+    try {
+      for (let page = 1; ; page += 1) {
+        const result = await customerCommerceSql.listAdminOrders({ from, to, page, limit: 100 });
+        sqlRows.push(...result.items);
+        if (page >= result.pages) break;
+      }
+    } catch (error) {
+      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
     }
-    return rows;
+    if (!offlineCloudCheckoutEnabled()) return sqlRows;
+    const cloudDocs = await fetchCloudFallbackOrderDocs({ from, to });
+    return mergeOnlineOrders(sqlRows, cloudDocs);
   }
   if (type === "inventory") {
     const rows = [];
@@ -225,7 +246,11 @@ router.get("/:type", validate(query, "query"), asyncHandler(async (req, res) => 
   const range = from || to ? { createdAt: { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) } } : {};
   const rows = commerceSqlEnabled()
     ? await sqlReportRows(req.params.type, range, from, to)
-    : await report.rows(range);
+    : offlineCloudCheckoutEnabled() && req.params.type === "sales"
+      ? mergeCloudIntoSalesDaily({ sqlRows: [], unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from, to }), timeZone: process.env.STORE_TIMEZONE || "Asia/Kolkata" })
+      : offlineCloudCheckoutEnabled() && req.params.type === "orders"
+        ? mergeOnlineOrders([], await fetchCloudFallbackOrderDocs({ from, to }))
+        : await report.rows(range);
   if (req.q.format === "json") {
     return res.json({ title: report.title, columns: report.headers.map((header) => header.label), rows: rows.slice(0, 500).map((row) => report.headers.map((header) => header.value(row))), total: rows.length });
   }

@@ -207,7 +207,7 @@ export default function OrderDetail() {
     <div>
       <PageHeader
         title={order.orderNumber}
-        subtitle={`Placed ${dateTime(order.createdAt)} · ${order.source === "admin" ? "created by admin" : "storefront order"}`}
+        subtitle={`Placed ${dateTime(order.createdAt)} · ${order.source === "admin" ? "created by admin" : order.source === "CLOUD_FALLBACK" ? "ONLINE · WEBSITE (cloud fallback)" : "ONLINE · WEBSITE"}`}
         actions={
           <>
             <Link to="/orders"><Button variant="ghost" icon={ArrowLeft}>Orders</Button></Link>
@@ -232,6 +232,9 @@ export default function OrderDetail() {
           <div className="flex flex-wrap items-center gap-3">
             <StatusBadge status={order.status} />
             <StatusBadge status={order.payment.status} label={`Payment ${order.payment.status}`} />
+            {order.source === "CLOUD_FALLBACK" && order.syncStatus && (
+              <StatusBadge status={order.syncStatus} label={order.syncStatusLabel || undefined} />
+            )}
             <span className="text-2xl font-semibold text-ink">{money(order.total)}</span>
           </div>
           {canWrite && nextStatuses.length > 0 && (
@@ -243,6 +246,11 @@ export default function OrderDetail() {
         </div>
         <div className="mt-5"><Progress status={order.status} /></div>
         {order.status === "cancelled" && <p className="mt-4 rounded-xl bg-bad/10 px-3 py-2 text-sm text-[#ff9292] ring-1 ring-bad/25">Cancelled: {order.cancelReason}</p>}
+        {order.syncStatus === "paid_stock_conflict_manual_review" && (
+          <p className="mt-4 rounded-xl bg-bad/10 px-3 py-2 text-sm text-[#ff9292] ring-1 ring-bad/25">
+            Paid – Stock Conflict – Manual Review: payment is verified, but live SQL/Sigma stock was insufficient on reconnect. Confirm fulfilment or issue a refund before shipping.
+          </p>
+        )}
       </GlassCard>
 
       <div className="grid gap-5 xl:grid-cols-3">
@@ -250,8 +258,8 @@ export default function OrderDetail() {
           <GlassCard className="p-5 sm:p-6" delay={0.05}>
             <CardHeader icon={Package} title="Items" subtitle={`${order.items.reduce((sum, item) => sum + item.quantity, 0)} item(s)`} className="mb-4" />
             <ul className="divide-y divide-white/[0.06]">
-              {order.items.map((item) => (
-                <li key={`${item.variantId}`} className="flex gap-4 py-3">
+              {order.items.map((item, idx) => (
+                <li key={`${item.variantId || item.variantKey || item.sku || idx}`} className="flex gap-4 py-3">
                   <Thumb src={item.image} className="size-16 rounded-2xl" />
                   <div className="min-w-0 flex-1">
                     <Link to={`/products/${item.product}`} className="font-medium text-ink hover:text-accent-2">{item.name}</Link>

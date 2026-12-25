@@ -1,7 +1,10 @@
+import mongoose from "mongoose";
+import { offlineCatalogMirrorEnabled } from "../config/customerCommerce.js";
+import { mirrorCheckoutSettingsToCloud } from "./cloudCatalogMirror.js";
 import { createCommerceRepositories } from "./commerceRepositories.js";
 import { env } from "../config/env.js";
 import { stockByIds } from "./sigma.js";
-import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductSizeWhenEmpty, ensureProductVariantInventory, getWebPool } from "./webDb.js";
+import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductSizeWhenEmpty, ensureProductVariantInventory, getWebPool, isWebDbSameAsCommerceDb } from "./webDb.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 
 export function createCustomerCommerceSqlService({
@@ -12,6 +15,7 @@ export function createCustomerCommerceSqlService({
   ensureSizeWhenEmpty = ensureProductSizeWhenEmpty,
   ensureVariantInventory = ensureProductVariantInventory,
   ensureLocks = ensureCheckoutLocks,
+  envSource = process.env,
   reservationMinutes = env.checkoutReservationMinutes,
   checkoutSettingsFreshMs = 60_000,
   checkoutSettingsStaleMs = 10 * 60_000,
@@ -49,6 +53,9 @@ export function createCustomerCommerceSqlService({
         if (reqVersion === checkoutSettingsVersion) {
           checkoutSettingsCache = settings;
           checkoutSettingsAt = Date.now();
+        }
+        if (offlineCatalogMirrorEnabled() && mongoose.connection.readyState === 1) {
+          mirrorCheckoutSettingsToCloud(settings).catch(() => {});
         }
         return settings;
       })
@@ -283,15 +290,16 @@ export function createCustomerCommerceSqlService({
         } catch {
           fallbackSettings = { shippingFee: 0, freeShippingThreshold: 0 };
         }
+        const sameDb = isWebDbSameAsCommerceDb(envSource);
         return await repositories.checkout.createCustomerOrder({
           customer,
           items,
           shippingAddress,
           readLiveStock: readSigmaStock,
-          ensureDefaultColour,
-          ensureSizeWhenEmpty,
-          ensureVariantInventory,
-          ensureLocks,
+          ensureDefaultColour: sameDb ? ensureDefaultColour : () => Promise.resolve(null),
+          ensureSizeWhenEmpty: sameDb ? ensureSizeWhenEmpty : () => Promise.resolve(null),
+          ensureVariantInventory: sameDb ? ensureVariantInventory : () => Promise.resolve(null),
+          ensureLocks: sameDb ? ensureLocks : () => Promise.resolve(undefined),
           fallbackSettings,
           reservationExpiresAt,
           testMode,
@@ -498,6 +506,9 @@ export function createCustomerCommerceSqlService({
     async setStoreSettings(input) {
       const result = await repositories.settings.setStore(input);
       clearCheckoutSettingsCache();
+      if (offlineCatalogMirrorEnabled() && mongoose.connection.readyState === 1) {
+        mirrorCheckoutSettingsToCloud(result).catch(() => {});
+      }
       return result;
     },
 

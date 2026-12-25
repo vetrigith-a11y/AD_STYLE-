@@ -6,7 +6,13 @@ import rateLimit from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { customerCommerceSqlEnabled } from "../config/customerCommerce.js";
+import {
+  customerCommerceSqlEnabled,
+  isCommerceSqlUnavailable,
+  offlineCloudCheckoutEnabled,
+} from "../config/customerCommerce.js";
+import { cloudCheckoutService, toCloudOrderDto } from "../services/cloudCheckoutService.js";
+import { sqlHealthBreakers } from "../services/sqlHealthBreaker.js";
 import { clearCustomerSession, issueCustomerSession, requireCustomer, CUSTOMER_SESSION_COOKIE, customerCookieOptions } from "../middleware/customerAuth.js";
 import { validate } from "../middleware/validate.js";
 import Customer from "../models/Customer.js";
@@ -376,21 +382,82 @@ router.post("/auth/password/forgot", customerRateLimit(5), (_req, res) => {
   res.status(503).json({ error: "Password recovery email is not configured. Please contact the store." });
 });
 
+const canUseCloudFallback = () => offlineCloudCheckoutEnabled();
+
+function runCommerceSql(op) {
+  return canUseCloudFallback() ? sqlHealthBreakers.commerceSql.run(op) : op();
+}
+
+function mergeDeduplicatedOrders(sqlOrders = [], cloudOrders = []) {
+  const byProviderOrder = new Set();
+  const bySqlId = new Set();
+  const out = [];
+  for (const order of sqlOrders) {
+    if (order?.payment?.providerOrderId) byProviderOrder.add(order.payment.providerOrderId);
+    if (order?._id) bySqlId.add(String(order._id));
+    out.push({
+      ...order,
+      orderType: order.orderType || "ONLINE",
+      salesChannel: order.salesChannel || "WEBSITE",
+      source: order.source === "CLOUD_FALLBACK" ? "CLOUD_FALLBACK" : "SQL_LIVE",
+      syncStatus: order.syncStatus || "synced_to_sql",
+    });
+  }
+  for (const order of cloudOrders) {
+    const pid = order?.payment?.providerOrderId;
+    const sqlId = order?.offlineSync?.sqlOrderId;
+    if ((pid && byProviderOrder.has(pid)) || (sqlId && bySqlId.has(String(sqlId)))) continue;
+    out.push(order);
+  }
+  out.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  return out;
+}
+
 router.get("/cart", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
-  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
-  return res.json(await customerCommerceSql.getCart(req.customer._id));
+  if (!sqlCommerceEnabled) {
+    if (canUseCloudFallback()) return res.json(await cloudCheckoutService.getCart(req.customer._id));
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
+  }
+  try {
+    return res.json(await runCommerceSql(() => customerCommerceSql.getCart(req.customer._id)));
+  } catch (error) {
+    if (canUseCloudFallback() && isCommerceSqlUnavailable(error)) {
+      return res.json(await cloudCheckoutService.getCart(req.customer._id));
+    }
+    throw error;
+  }
 }));
 
 router.put("/cart", requireCustomer, customerRateLimit(60), validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
-  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
-  const items = await customerCommerceSql.replaceCart(req.customer._id, req.body.items);
-  res.json({ items });
+  if (!sqlCommerceEnabled) {
+    if (canUseCloudFallback()) return res.json(await cloudCheckoutService.replaceCart(req.customer._id, req.body.items));
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
+  }
+  try {
+    const items = await runCommerceSql(() => customerCommerceSql.replaceCart(req.customer._id, req.body.items));
+    return res.json({ items });
+  } catch (error) {
+    if (canUseCloudFallback() && isCommerceSqlUnavailable(error)) {
+      return res.json(await cloudCheckoutService.replaceCart(req.customer._id, req.body.items));
+    }
+    throw error;
+  }
 }));
 
 router.post("/cart/merge", requireCustomer, customerRateLimit(60), validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
-  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
-  const items = await customerCommerceSql.mergeCart(req.customer._id, req.body.items);
-  res.json({ items });
+  if (!sqlCommerceEnabled) {
+    if (canUseCloudFallback()) return res.json(await cloudCheckoutService.mergeCart(req.customer._id, req.body.items));
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
+  }
+  try {
+    const items = await runCommerceSql(() => customerCommerceSql.mergeCart(req.customer._id, req.body.items));
+    return res.json({ items });
+  } catch (error) {
+    if (canUseCloudFallback() && isCommerceSqlUnavailable(error)) {
+      return res.json(await cloudCheckoutService.mergeCart(req.customer._id, req.body.items));
+    }
+    throw error;
+  }
 }));
 
 const shippingAddressInput = z.object({
@@ -405,7 +472,7 @@ const shippingAddressInput = z.object({
 });
 
 function requireOnlinePayments(res) {
-  if (!sqlCommerceEnabled) {
+  if (!sqlCommerceEnabled && !canUseCloudFallback()) {
     sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
     return null;
   }
@@ -443,21 +510,108 @@ router.post("/payments/orders", requireCustomer, customerRateLimit(15), ensureOn
   items: guestCartInput.min(1, "Your bag is empty."),
   shippingAddress: shippingAddressInput,
   notes: z.string().trim().max(1000).optional().default(""),
+  idempotencyKey: z.string().trim().max(120).optional().default(""),
 })), asyncHandler(async (req, res) => {
   const rzp = req.razorpayConfig;
+  const customerInput = {
+    id: String(req.customer._id),
+    name: req.body.shippingAddress.fullName || req.customer.name,
+    email: req.customer.email,
+    phone: req.body.shippingAddress.phone,
+  };
 
-  const { order, reservationExpiresAt } = await customerCommerceSql.createCustomerOrder({
-    customer: {
-      id: String(req.customer._id),
-      name: req.body.shippingAddress.fullName || req.customer.name,
-      email: req.customer.email,
-      phone: req.body.shippingAddress.phone,
-    },
-    items: req.body.items,
-    shippingAddress: req.body.shippingAddress,
-    testMode: rzp.testMode === true,
-    notes: req.body.notes,
-  });
+  let useCloud = !sqlCommerceEnabled && canUseCloudFallback();
+  let order = null;
+  let reservationExpiresAt = null;
+
+  if (!useCloud) {
+    try {
+      const created = await runCommerceSql(() => customerCommerceSql.createCustomerOrder({
+        customer: customerInput,
+        items: req.body.items,
+        shippingAddress: req.body.shippingAddress,
+        testMode: rzp.testMode === true,
+        notes: req.body.notes,
+      }));
+      order = created.order;
+      reservationExpiresAt = created.reservationExpiresAt;
+    } catch (error) {
+      if (canUseCloudFallback() && isCommerceSqlUnavailable(error)) {
+        useCloud = true;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  if (useCloud) {
+    const cloudCreated = await cloudCheckoutService.createCloudOrder({
+      customer: customerInput,
+      items: req.body.items,
+      shippingAddress: req.body.shippingAddress,
+      testMode: rzp.testMode === true,
+      notes: req.body.notes,
+      idempotencyKey: req.get("idempotency-key") || req.body.idempotencyKey || "",
+    });
+    const cloudOrder = cloudCreated.order;
+    if (cloudCreated.duplicate && cloudOrder.payment?.providerOrderId) {
+      return res.status(200).json({
+        orderId: String(cloudOrder._id),
+        orderNumber: cloudOrder.orderNumber,
+        orderType: "ONLINE",
+        salesChannel: "WEBSITE",
+        source: "CLOUD_FALLBACK",
+        subtotal: cloudOrder.subtotal,
+        shippingFee: cloudOrder.shippingFee,
+        total: cloudOrder.total,
+        amount: toPaise(cloudOrder.total),
+        currency: cloudOrder.currency || "INR",
+        keyId: rzp.keyId,
+        providerOrderId: cloudOrder.payment.providerOrderId,
+        testMode: rzp.testMode === true,
+        reservationExpiresAt: cloudOrder.reservationExpiresAt,
+        shippingAddress: cloudOrder.shippingAddress,
+      });
+    }
+    let providerOrder;
+    try {
+      providerOrder = await createRazorpayOrder({
+        amountPaise: toPaise(cloudOrder.total),
+        currency: cloudOrder.currency || "INR",
+        receipt: cloudOrder.orderNumber,
+        notes: {
+          orderId: String(cloudOrder._id),
+          orderNumber: cloudOrder.orderNumber,
+          source: "CLOUD_FALLBACK",
+          orderType: "ONLINE",
+          salesChannel: "WEBSITE",
+          customerEmail: req.customer.email,
+          city: req.body.shippingAddress.city,
+        },
+      });
+    } catch (error) {
+      await cloudCheckoutService.releaseUnpaidOrder(cloudOrder._id, "provider_order_failed").catch(() => {});
+      throw new HttpError(502, error?.message || "Could not start payment with Razorpay. Please try again.");
+    }
+    await cloudCheckoutService.attachProviderOrder({ orderId: cloudOrder._id, providerOrderId: providerOrder.id });
+    return res.status(201).json({
+      orderId: String(cloudOrder._id),
+      orderNumber: cloudOrder.orderNumber,
+      orderType: "ONLINE",
+      salesChannel: "WEBSITE",
+      source: "CLOUD_FALLBACK",
+      subtotal: cloudOrder.subtotal,
+      shippingFee: cloudOrder.shippingFee,
+      total: cloudOrder.total,
+      amount: toPaise(cloudOrder.total),
+      currency: cloudOrder.currency || "INR",
+      keyId: rzp.keyId,
+      providerOrderId: providerOrder.id,
+      testMode: rzp.testMode === true,
+      reservationExpiresAt: cloudCreated.reservationExpiresAt,
+      shippingAddress: cloudOrder.shippingAddress,
+    });
+  }
 
   let providerOrder;
   try {
@@ -487,6 +641,9 @@ router.post("/payments/orders", requireCustomer, customerRateLimit(15), ensureOn
   return res.status(201).json({
     orderId: order.orderId,
     orderNumber: order.orderNumber,
+    orderType: "ONLINE",
+    salesChannel: "WEBSITE",
+    source: "SQL_LIVE",
     subtotal: order.subtotal,
     shippingFee: order.shippingFee,
     total: order.total,
@@ -505,11 +662,25 @@ router.post("/payments/verify", requireCustomer, customerRateLimit(25), ensureOn
   razorpay_payment_id: z.string().trim().min(5).max(100),
   razorpay_signature: z.string().trim().min(10).max(200),
 })), asyncHandler(async (req, res) => {
-  const rzp = req.razorpayConfig;
-
   const { razorpay_order_id: providerOrderId, razorpay_payment_id: providerPaymentId, razorpay_signature: signature } = req.body;
-  const attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
-  if (!attempt || attempt.customerId !== String(req.customer._id)) {
+
+  // Always check SQL first (when enabled/reachable), then fall back to MongoDB cloud order by providerOrderId.
+  let attempt = null;
+  let cloudOrder = null;
+  if (sqlCommerceEnabled) {
+    try {
+      attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
+    } catch (error) {
+      if (!isCommerceSqlUnavailable(error)) throw error;
+    }
+  }
+  if (!attempt) {
+    cloudOrder = await cloudCheckoutService.findOrderByProviderOrderId(providerOrderId);
+  }
+  if (attempt && attempt.customerId !== String(req.customer._id)) {
+    return res.status(404).json({ error: "Payment order was not found." });
+  }
+  if (!attempt && (!cloudOrder || String(cloudOrder.customer) !== String(req.customer._id))) {
     return res.status(404).json({ error: "Payment order was not found." });
   }
 
@@ -518,18 +689,20 @@ router.post("/payments/verify", requireCustomer, customerRateLimit(25), ensureOn
   }
 
   let providerPayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
-  const expectedPaise = toPaise(attempt.total);
+  const expectedTotal = attempt ? attempt.total : cloudOrder.total;
+  const expectedCurrency = String(attempt ? attempt.currency : (cloudOrder.currency || "INR")).toUpperCase();
+  const expectedPaise = toPaise(expectedTotal);
   if (providerPayment.order_id && providerPayment.order_id !== providerOrderId) {
     return res.status(409).json({ error: "Payment does not belong to this order." });
   }
-  if (Number(providerPayment.amount) !== expectedPaise || String(providerPayment.currency || "").toUpperCase() !== attempt.currency) {
+  if (Number(providerPayment.amount) !== expectedPaise || String(providerPayment.currency || "").toUpperCase() !== expectedCurrency) {
     return res.status(409).json({ error: "Paid amount or currency does not match the order total." });
   }
   if (providerPayment.status === "authorized") {
     providerPayment = await captureRazorpayPayment({
       paymentId: providerPaymentId,
       amountPaise: expectedPaise,
-      currency: attempt.currency,
+      currency: expectedCurrency,
     });
   }
   if (providerPayment.status !== "captured") {
@@ -537,6 +710,30 @@ router.post("/payments/verify", requireCustomer, customerRateLimit(25), ensureOn
   }
 
   const paymentDetails = extractSafePaymentDetails(providerPayment);
+
+  if (cloudOrder) {
+    const applied = await cloudCheckoutService.applyPaymentResult({
+      orderId: cloudOrder._id,
+      providerOrderId,
+      providerPaymentId,
+      status: "paid",
+      amount: cloudOrder.total,
+      currency: expectedCurrency,
+      paymentMethod: paymentDetails.method,
+      paymentDetails,
+    });
+    if (paymentDetails.contact && !req.customer.phone) {
+      req.customer.phone = String(paymentDetails.contact).slice(0, 20);
+      await req.customer.save().catch(() => {});
+    }
+    return res.json({
+      ok: true,
+      duplicate: applied.duplicate,
+      requiresManualRefund: applied.requiresManualRefund,
+      order: toCloudOrderDto(applied.order),
+    });
+  }
+
   const applied = await customerCommerceSql.applyProviderPaymentResult({
     orderId: attempt.orderId,
     paymentTransactionId: attempt.paymentTransactionId,
@@ -564,24 +761,45 @@ router.post("/payments/verify", requireCustomer, customerRateLimit(25), ensureOn
   });
 }));
 
-router.post("/payments/cancel", requireCustomer, customerRateLimit(20), ensureSqlCommerceReady, validate(z.object({
+router.post("/payments/cancel", requireCustomer, customerRateLimit(20), (_req, res, next) => {
+  if (!sqlCommerceEnabled && !canUseCloudFallback()) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
+  return next();
+}, validate(z.object({
   providerOrderId: z.string().trim().min(5).max(100),
   reason: z.string().trim().max(40).optional().default("customer_cancelled"),
 })), asyncHandler(async (req, res) => {
-  const attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", req.body.providerOrderId);
-  if (!attempt || attempt.customerId !== String(req.customer._id)) {
-    return res.status(404).json({ error: "Payment order was not found." });
-  }
-  if (attempt.paymentStatus !== "pending" || attempt.orderStatus !== "pending") {
-    return res.json({ ok: true, released: 0, status: attempt.paymentStatus });
-  }
   const safeReason = String(req.body.reason || "customer_cancelled").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "customer_cancelled";
-  const released = await customerCommerceSql.cancelPendingPayment(attempt.orderId, safeReason);
-  return res.json({ ok: true, released });
+  let attempt = null;
+  if (sqlCommerceEnabled) {
+    try {
+      attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", req.body.providerOrderId);
+    } catch (error) {
+      if (!isCommerceSqlUnavailable(error)) throw error;
+    }
+  }
+  if (attempt) {
+    if (attempt.customerId !== String(req.customer._id)) return res.status(404).json({ error: "Payment order was not found." });
+    if (attempt.paymentStatus !== "pending" || attempt.orderStatus !== "pending") {
+      return res.json({ ok: true, released: 0, status: attempt.paymentStatus });
+    }
+    const released = await customerCommerceSql.cancelPendingPayment(attempt.orderId, safeReason);
+    return res.json({ ok: true, released });
+  }
+  const cloudOrder = await cloudCheckoutService.findOrderByProviderOrderId(req.body.providerOrderId);
+  if (cloudOrder) {
+    if (String(cloudOrder.customer) !== String(req.customer._id)) return res.status(404).json({ error: "Payment order was not found." });
+    if (cloudOrder.payment?.status !== "pending" || cloudOrder.status !== "pending") {
+      return res.json({ ok: true, released: 0, status: cloudOrder.payment?.status || "unknown" });
+    }
+    const released = await cloudCheckoutService.releaseUnpaidOrder(cloudOrder._id, safeReason);
+    return res.json({ ok: true, released });
+  }
+  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
+  return res.status(404).json({ error: "Payment order was not found." });
 }));
 
 router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler(async (req, res) => {
-  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "SQL commerce is disabled.");
+  if (!sqlCommerceEnabled && !canUseCloudFallback()) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "SQL commerce is disabled.");
   const signature = req.get("x-razorpay-signature") || "";
   const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}), "utf8");
   if (!verifyRazorpayWebhookSignature({ rawBody, signature })) {
@@ -608,8 +826,81 @@ router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler
   const providerPaymentId = String(paymentEntity?.id || "").trim();
 
   let attempt = null;
-  if (providerOrderId) attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
-  if (!attempt && providerPaymentId) attempt = await customerCommerceSql.findPaymentByProviderPaymentId("razorpay", providerPaymentId);
+  let sqlReachable = sqlCommerceEnabled;
+  if (sqlCommerceEnabled) {
+    try {
+      if (providerOrderId) attempt = await customerCommerceSql.findPaymentByProviderOrderId("razorpay", providerOrderId);
+      if (!attempt && providerPaymentId) attempt = await customerCommerceSql.findPaymentByProviderPaymentId("razorpay", providerPaymentId);
+    } catch (error) {
+      if (isCommerceSqlUnavailable(error)) sqlReachable = false;
+      else throw error;
+    }
+  }
+
+  // If not found in SQL (or SQL is offline), handle cloud fallback order idempotently in MongoDB.
+  if (!attempt) {
+    let cloudOrder = null;
+    if (providerOrderId) cloudOrder = await cloudCheckoutService.findOrderByProviderOrderId(providerOrderId);
+    if (!cloudOrder && providerPaymentId) cloudOrder = await cloudCheckoutService.findOrderByProviderPaymentId(providerPaymentId);
+    if (cloudOrder || !sqlReachable) {
+      const acceptedCloud = await cloudCheckoutService.acceptWebhook({ eventId, eventType, payloadSha256 });
+      if (acceptedCloud.duplicate) return res.json({ ok: true, duplicate: true });
+      try {
+        if (!cloudOrder) {
+          await cloudCheckoutService.finishWebhook({ eventId, state: "ignored", failureCode: "order_not_found" });
+          return res.json({ ok: true, ignored: true });
+        }
+        if (eventType === "payment.captured" || eventType === "order.paid") {
+          let authoritativePayment = paymentEntity;
+          if (!authoritativePayment && providerPaymentId) {
+            authoritativePayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
+          }
+          const details = extractSafePaymentDetails(authoritativePayment);
+          await cloudCheckoutService.applyPaymentResult({
+            orderId: cloudOrder._id,
+            providerOrderId: providerOrderId || cloudOrder.payment?.providerOrderId || "",
+            providerPaymentId: providerPaymentId || authoritativePayment?.id || "",
+            status: "paid",
+            amount: cloudOrder.total,
+            currency: cloudOrder.currency || "INR",
+            paymentMethod: details.method,
+            paymentDetails: details,
+          });
+        } else if (eventType === "payment.authorized") {
+          const details = extractSafePaymentDetails(paymentEntity);
+          await cloudCheckoutService.applyPaymentResult({
+            orderId: cloudOrder._id,
+            providerOrderId: providerOrderId || cloudOrder.payment?.providerOrderId || "",
+            providerPaymentId: providerPaymentId || paymentEntity?.id || "",
+            status: "authorized",
+            amount: cloudOrder.total,
+            currency: cloudOrder.currency || "INR",
+            paymentMethod: details.method,
+            paymentDetails: details,
+          });
+        } else if (eventType === "payment.failed") {
+          const details = extractSafePaymentDetails(paymentEntity);
+          const failureCode = String(paymentEntity?.error_code || "provider_failed").slice(0, 80);
+          await cloudCheckoutService.applyPaymentResult({
+            orderId: cloudOrder._id,
+            providerOrderId: providerOrderId || cloudOrder.payment?.providerOrderId || "",
+            providerPaymentId: providerPaymentId || "",
+            status: "failed",
+            amount: cloudOrder.total,
+            currency: cloudOrder.currency || "INR",
+            failureCode,
+            paymentMethod: details.method,
+            paymentDetails: details,
+          });
+        }
+        await cloudCheckoutService.finishWebhook({ eventId, state: "processed" });
+        return res.json({ ok: true });
+      } catch (error) {
+        await cloudCheckoutService.finishWebhook({ eventId, state: "retryable", failureCode: String(error?.code || "processing_error").slice(0, 80) }).catch(() => {});
+        throw error;
+      }
+    }
+  }
 
   const accepted = await customerCommerceSql.acceptPaymentWebhook({
     provider: "razorpay",
@@ -691,17 +982,46 @@ router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler
 
 router.get("/orders", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
   if (sqlCommerceEnabled) {
-    const orders = await customerCommerceSql.listCustomerOrders(req.customer._id);
-    return res.json({ orders });
+    if (!canUseCloudFallback()) {
+      // Keep Shop PC ON path pure (zero unconditional MongoDB read when cloud fallback is OFF).
+      const sqlOrders = await customerCommerceSql.listCustomerOrders(req.customer._id);
+      return res.json({ orders: mergeDeduplicatedOrders(sqlOrders, []) });
+    }
+    const cloudOrders = await cloudCheckoutService.listCustomerOrders(req.customer._id).catch(() => []);
+    try {
+      const sqlOrders = await runCommerceSql(() => customerCommerceSql.listCustomerOrders(req.customer._id));
+      return res.json({ orders: mergeDeduplicatedOrders(sqlOrders, cloudOrders) });
+    } catch (error) {
+      if (isCommerceSqlUnavailable(error)) {
+        return res.json({ orders: cloudOrders });
+      }
+      throw error;
+    }
+  }
+  if (canUseCloudFallback()) {
+    const cloudOrders = await cloudCheckoutService.listCustomerOrders(req.customer._id).catch(() => []);
+    return res.json({ orders: cloudOrders });
   }
   return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Order history is unavailable until SQL commerce is enabled.");
 }));
 
 router.get("/orders/:id", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
   if (sqlCommerceEnabled) {
-    return res.json({ order: await customerCommerceSql.getOwnedOrder(req.customer._id, req.params.id) });
+    try {
+      const order = await customerCommerceSql.getOwnedOrder(req.customer._id, req.params.id);
+      return res.json({ order });
+    } catch (error) {
+      if (error?.status !== 404 && !(canUseCloudFallback() && isCommerceSqlUnavailable(error))) {
+        throw error;
+      }
+    }
   }
-  return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Order history is unavailable until SQL commerce is enabled.");
+  const cloudOrder = await cloudCheckoutService.getOwnedOrder(req.customer._id, req.params.id);
+  if (cloudOrder) return res.json({ order: cloudOrder });
+  if (!sqlCommerceEnabled && !canUseCloudFallback()) {
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Order history is unavailable until SQL commerce is enabled.");
+  }
+  return res.status(404).json({ error: "Order not found." });
 }));
 
 router.post("/auth/profile", requireCustomer, customerRateLimit(30), validate(z.object({
@@ -713,9 +1033,26 @@ router.post("/auth/profile", requireCustomer, customerRateLimit(30), validate(z.
 }));
 
 router.get("/checkout/config", asyncHandler(async (_req, res) => {
-  if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
-  const settings = await customerCommerceSql.getCheckoutSettings();
   const rzp = getRazorpayConfig();
+  let settings = null;
+  let source = "SQL_LIVE";
+  if (sqlCommerceEnabled) {
+    try {
+      settings = await runCommerceSql(() => customerCommerceSql.getCheckoutSettings());
+    } catch (error) {
+      if (canUseCloudFallback() && isCommerceSqlUnavailable(error)) {
+        settings = await cloudCheckoutService.getCheckoutSettings();
+        source = "CLOUD_FALLBACK";
+      } else {
+        throw error;
+      }
+    }
+  } else if (canUseCloudFallback()) {
+    settings = await cloudCheckoutService.getCheckoutSettings();
+    source = "CLOUD_FALLBACK";
+  } else {
+    return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Checkout is unavailable until SQL commerce is enabled.");
+  }
   res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
   res.json({
     onlinePaymentsAvailable: rzp.onlinePaymentsAvailable,
@@ -725,6 +1062,8 @@ router.get("/checkout/config", asyncHandler(async (_req, res) => {
     methods: ["upi", "card", "netbanking", "wallet"],
     shippingFee: settings.shippingFee,
     freeShippingThreshold: settings.freeShippingThreshold,
+    source,
+    cloudFallbackEnabled: canUseCloudFallback(),
   });
 }));
 

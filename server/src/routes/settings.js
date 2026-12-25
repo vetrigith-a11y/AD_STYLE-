@@ -3,7 +3,9 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
-import { requireCommerceSql, requireCustomerCommerceSql } from "../middleware/requireCommerceSql.js";
+import { requireCommerceSql, requireCommerceSqlOrOfflineCloud } from "../middleware/requireCommerceSql.js";
+import { isCommerceSqlUnavailable, offlineCloudCheckoutEnabled } from "../config/customerCommerce.js";
+import { listCloudConflictAlerts } from "../services/onlineOrdersAggregator.js";
 import { asyncHandler, badRequest, conflict, notFound } from "../utils/http.js";
 import { optionalEmail, passwordRule, usernameRule } from "./auth.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
@@ -87,7 +89,7 @@ users.patch("/:id", validate(z.object({
 
 /* ================= Notifications ================= */
 export const notifications = Router();
-notifications.use(requireCustomerCommerceSql);
+notifications.use(requireCommerceSqlOrOfflineCloud);
 
 const typesFor = (prefs) => [
   ...(prefs?.newOrders !== false ? ["order"] : []),
@@ -95,7 +97,16 @@ const typesFor = (prefs) => [
   ...(prefs?.reviews !== false ? ["review"] : []),
 ];
 notifications.get("/", asyncHandler(async (req, res) => {
-  res.json(await customerCommerceSql.listNotifications(req.user._id, typesFor(req.user.notificationPrefs)));
+  let base = { items: [], unread: 0 };
+  try {
+    base = await customerCommerceSql.listNotifications(req.user._id, typesFor(req.user.notificationPrefs));
+  } catch (error) {
+    if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+  }
+  const cloudAlerts = await listCloudConflictAlerts();
+  if (!cloudAlerts.length) return res.json(base);
+  const items = [...cloudAlerts, ...(base.items || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return res.json({ items, unread: Number(base.unread || 0) + cloudAlerts.length });
 }));
 
 notifications.post("/read-all", asyncHandler(async (req, res) => {

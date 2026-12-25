@@ -147,7 +147,12 @@ export default function Orders() {
                   <Tr key={order._id} onClick={() => navigate(`/orders/${order._id}`)}>
                     <Td>
                       <p className="font-semibold text-ink">{order.orderNumber}</p>
-                      <p className="text-[11px] text-ink-3">{order.source === "admin" ? "Created by admin" : "Storefront"}</p>
+                      <p className="text-[11px] text-ink-3">
+                        {order.source === "admin" ? "Created by admin" : order.source === "CLOUD_FALLBACK" ? "Online · Cloud fallback" : "Online · Website"}
+                      </p>
+                      {order.source === "CLOUD_FALLBACK" && order.syncStatus && order.syncStatus !== "synced_to_sql" && (
+                        <div className="mt-1"><StatusBadge status={order.syncStatus} label={order.syncStatusLabel || undefined} /></div>
+                      )}
                     </Td>
                     <Td>
                       <p className="max-w-44 truncate text-ink">{order.customerSnapshot.name}</p>

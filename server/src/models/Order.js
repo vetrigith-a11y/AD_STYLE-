@@ -1,18 +1,30 @@
 import mongoose from "mongoose";
 import { addressSchema } from "./Customer.js";
 
-export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"];
-export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "manual_review"];
+export const PAYMENT_STATUSES = ["pending", "authorized", "paid", "failed", "refund_pending", "refunded", "manual_review"];
 export const PAYMENT_METHODS = ["cod", "upi", "card", "netbanking", "wallet", "razorpay"];
+export const ORDER_TYPES = ["ONLINE", "OFFLINE"];
+export const SALES_CHANNELS = ["WEBSITE", "PHYSICAL_STORE"];
+export const OFFLINE_SYNC_STATUSES = [
+  "pending_payment",
+  "paid_sql_sync_pending",
+  "sql_sync_in_progress",
+  "synced_to_sql",
+  "sql_sync_failed_retry",
+  "paid_stock_conflict_manual_review",
+  "cancelled",
+];
 
 /** Allowed status transitions. Cancellation is only possible before shipping. */
 export const STATUS_FLOW = {
-  pending: ["confirmed", "cancelled"],
+  pending: ["confirmed", "manual_review", "cancelled"],
   confirmed: ["processing", "cancelled"],
   processing: ["shipped", "cancelled"],
   shipped: ["delivered"],
   delivered: [],
   cancelled: [],
+  manual_review: ["confirmed", "cancelled"],
 };
 
 const orderItemSchema = new mongoose.Schema({
@@ -20,6 +32,7 @@ const orderItemSchema = new mongoose.Schema({
   productId: { type: String, required: true },
   sigmaProductId: { type: String, default: "" },
   variantId: { type: mongoose.Schema.Types.ObjectId },
+  variantKey: { type: String, default: "" },
   name: { type: String, required: true },
   sku: { type: String, required: true },
   image: { type: String, default: "" },
@@ -52,8 +65,12 @@ const orderSchema = new mongoose.Schema({
     transactionId: { type: String, default: "" },
     provider: { type: String, default: "" },
     providerOrderId: { type: String },
+    providerPaymentId: { type: String, default: "" },
+    details: { type: mongoose.Schema.Types.Mixed, default: null },
     paidAt: { type: Date },
   },
+  orderType: { type: String, enum: ORDER_TYPES, default: "ONLINE", index: true },
+  salesChannel: { type: String, enum: SALES_CHANNELS, default: "WEBSITE", index: true },
   shippingAddress: { type: addressSchema, required: true },
   status: { type: String, enum: ORDER_STATUSES, default: "pending", index: true },
   statusHistory: [{
@@ -71,11 +88,24 @@ const orderSchema = new mongoose.Schema({
     deliveredAt: { type: Date },
   },
   cancelReason: { type: String, default: "" },
-  // True while this order's quantities are deducted from inventory.
+  // True while this order's quantities are reserved or committed against cloud/SQL inventory.
   inventoryCommitted: { type: Boolean, default: false },
   reservationExpiresAt: { type: Date, default: null, index: true },
   testMode: { type: Boolean, default: false },
-  source: { type: String, enum: ["storefront", "admin"], default: "storefront" },
+  source: { type: String, enum: ["storefront", "admin", "SQL_LIVE", "CLOUD_FALLBACK"], default: "storefront", index: true },
+  offlineSync: {
+    status: { type: String, enum: OFFLINE_SYNC_STATUSES, default: "pending_payment", index: true },
+    attempts: { type: Number, default: 0 },
+    nextRetryAt: { type: Date, default: null, index: true },
+    lastError: { type: String, default: "" },
+    sqlOrderId: { type: String, default: "" },
+    sqlOrderNumber: { type: String, default: "" },
+    conflictCode: { type: String, default: "" },
+    conflictDetails: { type: mongoose.Schema.Types.Mixed, default: null },
+    leaseUntil: { type: Date, default: null },
+    syncedAt: { type: Date, default: null },
+    idempotencyKey: { type: String, default: "" },
+  },
   notes: { type: String, default: "" },
 }, { timestamps: true, versionKey: false, collection: "orders" });
 
@@ -86,5 +116,14 @@ orderSchema.index(
   { "payment.providerOrderId": 1 },
   { unique: true, partialFilterExpression: { "payment.providerOrderId": { $gt: "" } } },
 );
+orderSchema.index(
+  { "payment.providerPaymentId": 1 },
+  { unique: true, partialFilterExpression: { "payment.providerPaymentId": { $gt: "" } } },
+);
+orderSchema.index(
+  { "offlineSync.idempotencyKey": 1 },
+  { unique: true, partialFilterExpression: { "offlineSync.idempotencyKey": { $gt: "" } } },
+);
+orderSchema.index({ "offlineSync.status": 1, "offlineSync.nextRetryAt": 1 });
 
 export default mongoose.models.Order || mongoose.model("Order", orderSchema);

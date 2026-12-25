@@ -184,7 +184,16 @@ export function CombinedRecentOrders({ data, error, reload, delay = 0 }) {
                 </Td>
                 <Td className="whitespace-nowrap">{dateTime(row.date)}</Td>
                 <Td align="right" className="font-semibold text-ink tabular-nums">{money(row.amount)}</Td>
-                <Td>{row.channel === "online" ? <StatusBadge status={row.status} /> : <Badge tone="ok">Billed</Badge>}</Td>
+                <Td>
+                  {row.channel === "online" ? (
+                    <div className="flex flex-col items-start gap-1">
+                      <StatusBadge status={row.status} />
+                      {row.source === "CLOUD_FALLBACK" && row.syncStatus && row.syncStatus !== "synced_to_sql" && (
+                        <StatusBadge status={row.syncStatus} label={row.syncStatusLabel || undefined} />
+                      )}
+                    </div>
+                  ) : <Badge tone="ok">Billed</Badge>}
+                </Td>
               </Tr>
             ))}
           </tbody>

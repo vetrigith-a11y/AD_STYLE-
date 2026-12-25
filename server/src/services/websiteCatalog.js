@@ -176,8 +176,8 @@ function sanitizeProductItem(item) {
     mrp: confirmed && Number(item.mrp) > Number(item.price) ? Number(item.mrp) : null,
     priceLabel: confirmed ? null : ASK_PRICE,
     availability: avail,
-    stockSource: ["sigma-live", "sigma-unavailable", "snapshot-stale"].includes(item.stockSource) ? item.stockSource : "sigma-unavailable",
-    purchasable: confirmed && avail.inStock === true && item.stockSource === "sigma-live",
+    stockSource: ["sigma-live", "sigma-unavailable", "snapshot-stale", "snapshot-cached"].includes(item.stockSource) ? item.stockSource : "sigma-unavailable",
+    purchasable: confirmed && avail.inStock === true && (item.stockSource === "sigma-live" || item.stockSource === "snapshot-cached"),
   };
   if (FORBIDDEN_SNAPSHOT_TEXT_RE.test(JSON.stringify(out))) return null;
   return out;
@@ -281,16 +281,24 @@ export async function websiteCatalog({
   loadProducts = listVisibleProducts,
   snapshotReader = null,
   snapshotWriter = null,
+  cloudMirrorWriter = null,
+  cloudFallbackReader = null,
   useSnapshotFallback = false,
 } = {}) {
   let products;
   try {
     products = await loadProducts();
   } catch (error) {
-    if (useSnapshotFallback && isWebDbUnavailable(error)) {
-      const reader = snapshotReader || (() => readCatalogSnapshot());
-      const cached = await reader();
-      if (cached) return markSnapshotStale(cached);
+    if (isWebDbUnavailable(error)) {
+      if (cloudFallbackReader) {
+        const cloudCatalog = await cloudFallbackReader().catch(() => null);
+        if (cloudCatalog) return cloudCatalog;
+      }
+      if (useSnapshotFallback) {
+        const reader = snapshotReader || (() => readCatalogSnapshot());
+        const cached = await reader();
+        if (cached) return markSnapshotStale(cached);
+      }
     }
     throw error;
   }
@@ -306,6 +314,11 @@ export async function websiteCatalog({
       if (!isSigmaUnavailable(error)) throw error;
       stockLive = false;
     }
+  }
+
+  if (!stockLive && cloudFallbackReader) {
+    const cloudCatalog = await cloudFallbackReader().catch(() => null);
+    if (cloudCatalog) return cloudCatalog;
   }
 
   const items = [];
@@ -326,6 +339,11 @@ export async function websiteCatalog({
     total: items.length,
     products: items,
   };
+  if (stockLive && cloudMirrorWriter) {
+    await cloudMirrorWriter({ products, stockRowsBySigmaId: rows, stockAsOf: generatedAt }).catch((err) => {
+      console.warn(`Private cloud catalogue mirror skipped: ${err?.message || "unknown error"}`);
+    });
+  }
   if (snapshotWriter && stockLive) {
     await snapshotWriter(sanitizeCatalogSnapshot(result)).catch(() => {});
   }

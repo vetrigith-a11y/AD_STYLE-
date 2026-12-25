@@ -602,16 +602,35 @@ export async function deleteCode({ id }) {
 /** True when the table is missing (the add-other-codes.sql script has not been run yet). */
 export const isMissingCodesTable = (error) => error?.number === 208 && /SigmaOtherCodes/i.test(error.message || "");
 
+/**
+ * Returns true ONLY when WEB_SQL_DATABASE and COMMERCE_SQL_DATABASE are both explicitly set
+ * and match exactly (case-insensitive). Fails closed on Staging where WEB_SQL_DATABASE is
+ * AD_STYLE_WEBSITE and COMMERCE_SQL_DATABASE is AD_STYLE_COMMERCE_STAGING, preventing any
+ * commerce auto-seed writes into the shared live website database.
+ */
+export function isWebDbSameAsCommerceDb(source = process.env) {
+  const webDb = String(source?.WEB_SQL_DATABASE || "AD_STYLE_WEBSITE").trim().toUpperCase();
+  const commerceDb = String(source?.COMMERCE_SQL_DATABASE || "").trim().toUpperCase();
+  return Boolean(webDb && commerceDb && webDb === commerceDb);
+}
+
+function allowWebDbAutoSeed(operation, source = process.env) {
+  if (isWebDbSameAsCommerceDb(source)) return true;
+  console.warn(`[webDb] Refused cross-database auto-seed (${operation}): WEB_SQL_DATABASE (${String(source?.WEB_SQL_DATABASE || "AD_STYLE_WEBSITE").trim()}) !== COMMERCE_SQL_DATABASE (${String(source?.COMMERCE_SQL_DATABASE || "").trim() || "unset"}).`);
+  return false;
+}
+
 /** Idempotently ensure a single empty default colour row exists for a website product that has none. */
-export async function ensureDefaultProductColour(productId) {
+export async function ensureDefaultProductColour(productId, { envSource = process.env, getPool = getWebPool, queryFn = q } = {}) {
+  if (!allowWebDbAutoSeed("ensureDefaultProductColour", envSource)) return null;
   const pid = Number(productId);
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  const pool = await getWebPool();
-  const existing = await q(pool, "SELECT TOP (2) ColourId, Name FROM dbo.ProductColours WHERE ProductId = @pid ORDER BY SortOrder, ColourId", {
+  const pool = await getPool();
+  const existing = await queryFn(pool, "SELECT TOP (2) ColourId, Name FROM dbo.ProductColours WHERE ProductId = @pid ORDER BY SortOrder, ColourId", {
     pid: [sql.Int, pid],
   });
   if (existing.length) return existing.find((row) => String(row.Name ?? "").trim() === "") || null;
-  const inserted = await q(pool, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
+  const inserted = await queryFn(pool, `INSERT dbo.ProductColours (ProductId, Name, Hex, RackImage, GarmentModelUrl, SortOrder)
     OUTPUT INSERTED.ColourId, INSERTED.Name
     VALUES (@pid, N'', N'#cccccc', N'', N'', 0)`, {
     pid: [sql.Int, pid],
@@ -620,7 +639,8 @@ export async function ensureDefaultProductColour(productId) {
 }
 
 /** Idempotently insert a missing ProductVariantInventory row using adstyle_website_app (db_datawriter). */
-export async function ensureProductVariantInventory({ productId, colourId, size, onHandQty, variantSku }) {
+export async function ensureProductVariantInventory({ productId, colourId, size, onHandQty, variantSku }, { envSource = process.env, getPool = getWebPool, queryFn = q } = {}) {
+  if (!allowWebDbAutoSeed("ensureProductVariantInventory", envSource)) return null;
   const pid = Number(productId);
   const cid = Number(colourId);
   const qty = Number(onHandQty);
@@ -628,8 +648,8 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
   if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(cid) || cid <= 0 || !sz || !Number.isSafeInteger(qty) || qty < 0) {
     return null;
   }
-  const pool = await getWebPool();
-  const existing = await q(pool, `SELECT TOP (1) VariantId, IsActive
+  const pool = await getPool();
+  const existing = await queryFn(pool, `SELECT TOP (1) VariantId, IsActive
     FROM dbo.ProductVariantInventory
     WHERE ProductId = @pid AND ColourId = @cid AND Size = @sz`, {
     pid: [sql.Int, pid],
@@ -637,12 +657,12 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
     sz: [sql.NVarChar(12), sz],
   });
   if (existing.length) return existing[0];
-  const colCheck = await q(pool, "SELECT COL_LENGTH(N'dbo.ProductVariantInventory', N'VariantSku') AS Len");
+  const colCheck = await queryFn(pool, "SELECT COL_LENGTH(N'dbo.ProductVariantInventory', N'VariantSku') AS Len");
   const hasSkuCol = colCheck[0]?.Len != null;
   const safeSku = S(variantSku || `WEB-${pid}-${sz}`, 60) || `WEB-${pid}-${sz}`;
   try {
     const inserted = hasSkuCol
-      ? await q(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
+      ? await queryFn(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive, VariantSku)
           OUTPUT INSERTED.VariantId, INSERTED.IsActive
           VALUES (@pid, @cid, @sz, @qty, 1, @sku)`, {
         pid: [sql.Int, pid],
@@ -651,7 +671,7 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
         qty: [sql.Int, qty],
         sku: [sql.NVarChar(60), safeSku],
       })
-      : await q(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
+      : await queryFn(pool, `INSERT dbo.ProductVariantInventory (ProductId, ColourId, Size, OnHandQty, IsActive)
           OUTPUT INSERTED.VariantId, INSERTED.IsActive
           VALUES (@pid, @cid, @sz, @qty, 1)`, {
         pid: [sql.Int, pid],
@@ -662,7 +682,7 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
     return inserted[0] || null;
   } catch (error) {
     if (isUniqueViolation(error)) {
-      const retry = await q(pool, `SELECT TOP (1) VariantId, IsActive
+      const retry = await queryFn(pool, `SELECT TOP (1) VariantId, IsActive
         FROM dbo.ProductVariantInventory
         WHERE ProductId = @pid AND ColourId = @cid AND Size = @sz`, {
         pid: [sql.Int, pid],
@@ -676,22 +696,23 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
 }
 
 /** Idempotently insert a requested size only when the product has zero configured ProductSizes rows. */
-export async function ensureProductSizeWhenEmpty({ productId, size }) {
+export async function ensureProductSizeWhenEmpty({ productId, size }, { envSource = process.env, getPool = getWebPool, queryFn = q } = {}) {
+  if (!allowWebDbAutoSeed("ensureProductSizeWhenEmpty", envSource)) return null;
   const pid = Number(productId);
   const sz = S(size, 12);
   if (!Number.isInteger(pid) || pid <= 0 || !sz) return null;
-  const pool = await getWebPool();
-  const exact = await q(pool, "SELECT TOP (1) Size FROM dbo.ProductSizes WHERE ProductId = @pid AND Size = @sz", {
+  const pool = await getPool();
+  const exact = await queryFn(pool, "SELECT TOP (1) Size FROM dbo.ProductSizes WHERE ProductId = @pid AND Size = @sz", {
     pid: [sql.Int, pid],
     sz: [sql.NVarChar(12), sz],
   });
   if (exact.length) return exact[0].Size;
-  const count = await q(pool, "SELECT COUNT_BIG(*) AS Cnt FROM dbo.ProductSizes WHERE ProductId = @pid", {
+  const count = await queryFn(pool, "SELECT COUNT_BIG(*) AS Cnt FROM dbo.ProductSizes WHERE ProductId = @pid", {
     pid: [sql.Int, pid],
   });
   if (Number(count[0]?.Cnt || 0) > 0) return null; // respect explicit admin-configured sizes
   try {
-    await q(pool, "INSERT dbo.ProductSizes (ProductId, Size) VALUES (@pid, @sz)", {
+    await queryFn(pool, "INSERT dbo.ProductSizes (ProductId, Size) VALUES (@pid, @sz)", {
       pid: [sql.Int, pid],
       sz: [sql.NVarChar(12), sz],
     });
@@ -703,16 +724,17 @@ export async function ensureProductSizeWhenEmpty({ productId, size }) {
 }
 
 /** Idempotently ensure CheckoutLocks rows exist for the given { resourceType, resourceKey } pairs. */
-export async function ensureCheckoutLocks(resources) {
+export async function ensureCheckoutLocks(resources, { envSource = process.env, getPool = getWebPool, queryFn = q } = {}) {
+  if (!allowWebDbAutoSeed("ensureCheckoutLocks", envSource)) return;
   const list = Array.isArray(resources) ? resources : [];
   if (!list.length) return;
-  const pool = await getWebPool();
+  const pool = await getPool();
   for (const r of list) {
     const rType = S(r?.resourceType, 12);
     const rKey = S(r?.resourceKey, 80);
     if (!rType || !rKey) continue;
     try {
-      await q(pool, `IF NOT EXISTS (SELECT 1 FROM dbo.CheckoutLocks WHERE ResourceType = @rt AND ResourceKey = @rk)
+      await queryFn(pool, `IF NOT EXISTS (SELECT 1 FROM dbo.CheckoutLocks WHERE ResourceType = @rt AND ResourceKey = @rk)
         INSERT dbo.CheckoutLocks (ResourceType, ResourceKey, TouchedAt) VALUES (@rt, @rk, SYSUTCDATETIME())`, {
         rt: [sql.VarChar(12), rType],
         rk: [sql.NVarChar(80), rKey],

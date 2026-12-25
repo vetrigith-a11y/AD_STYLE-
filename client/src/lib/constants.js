@@ -1,5 +1,5 @@
-export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"];
-export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"];
+export const ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "manual_review", "cancelled"];
+export const PAYMENT_STATUSES = ["pending", "authorized", "paid", "failed", "refund_pending", "refunded"];
 export const PAYMENT_METHODS = ["cod", "upi", "card", "netbanking", "wallet"];
 
 export const APPAREL_SIZES = ["XS", "S", "M", "L", "XL", "XXL", "3XL"];

@@ -31,6 +31,7 @@ const requireLocalDatabase = (prefix, database) => {
 const sigmaIntegration = process.env.SIGMA_SQL_INTEGRATION === "1";
 const websiteIntegration = process.env.WEBSITE_SQL_INTEGRATION === "1";
 const adminAuthIntegration = process.env.ADMIN_AUTH_SQL_INTEGRATION === "1";
+const commerceTestIntegration = process.env.COMMERCE_TEST_SQL_INTEGRATION === "1";
 
 clear("SQL_");
 clear("WEB_SQL_");
@@ -103,4 +104,22 @@ if (adminAuthIntegration) {
   });
 } else {
   delete process.env.ADMIN_AUTH_SQL_DISPOSABLE;
+}
+
+if (commerceTestIntegration) {
+  const target = requireLocalDatabase("COMMERCE_TEST_SQL", "AD_STYLE_COMMERCE_TEST");
+  if (target.user !== "adstyle_commerce_test_operator") {
+    throw new Error("Commerce test SQL integration must use the dedicated least-privilege login adstyle_commerce_test_operator.");
+  }
+  Object.assign(process.env, {
+    COMMERCE_TEST_SQL_INTEGRATION: "1",
+    COMMERCE_TEST_SQL_SERVER: target.server,
+    COMMERCE_TEST_SQL_PORT: String(target.port),
+    COMMERCE_TEST_SQL_DATABASE: target.database,
+    COMMERCE_TEST_SQL_USER: target.user,
+    COMMERCE_TEST_SQL_PASSWORD: target.password,
+    COMMERCE_TEST_SQL_DISPOSABLE: "YES",
+  });
+} else {
+  delete process.env.COMMERCE_TEST_SQL_DISPOSABLE;
 }

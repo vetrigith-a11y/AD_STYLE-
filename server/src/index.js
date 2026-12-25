@@ -1,11 +1,14 @@
 import mongoose from "mongoose";
 import app from "./app.js";
 import { assertRuntimeConfig, env } from "./config/env.js";
-import { assertCommerceFlagsConsistent, customerCommerceSqlEnabled } from "./config/customerCommerce.js";
+import { assertCommerceFlagsConsistent, customerCommerceSqlEnabled, offlineCloudCheckoutEnabled, offlineSyncSchedulerEnabled } from "./config/customerCommerce.js";
 import { adminAuthRepository, closeAdminAuthPool } from "./services/adminAuthRepository.js";
 import { closeCommercePool } from "./services/commerceSql.js";
+import { cloudCheckoutService } from "./services/cloudCheckoutService.js";
 import { customerCommerceSql } from "./services/customerCommerceSql.js";
 import { createGracefulShutdown } from "./services/gracefulShutdown.js";
+import { createOfflineOrderSyncScheduler } from "./services/offlineOrderSyncScheduler.js";
+import { offlineOrderSyncService } from "./services/offlineOrderSyncService.js";
 import { closePool as closeSigmaPool } from "./services/sqlServer.js";
 import { closeWebPool } from "./services/webDb.js";
 import { createReservationExpiryScheduler } from "./services/reservationExpiryScheduler.js";
@@ -14,9 +17,15 @@ import { attachStartupStage } from "./utils/safeStartupError.js";
 export async function startApi({ port = env.port, appInstance = app } = {}) {
   let server = null;
   let stopReservationExpiry = () => {};
+  let stopCloudReservationExpiry = () => {};
+  let stopOfflineOrderSync = () => {};
   const shutdown = createGracefulShutdown({
     getServer: () => server,
-    stopScheduler: () => stopReservationExpiry(),
+    stopScheduler: () => {
+      stopReservationExpiry();
+      stopCloudReservationExpiry();
+      stopOfflineOrderSync();
+    },
     closeResources: [
       closeAdminAuthPool,
       closeCommercePool,
@@ -64,6 +73,20 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
     if (customerCommerceSqlEnabled()) {
       stopReservationExpiry = createReservationExpiryScheduler({
         expireDue: (now) => customerCommerceSql.expireDueReservations(now),
+      }).start();
+    }
+    if (offlineCloudCheckoutEnabled()) {
+      stopCloudReservationExpiry = createReservationExpiryScheduler({
+        expireDue: (now) => cloudCheckoutService.expireDueReservations(now),
+        onExpired: (count) => {
+          if (count > 0) console.info(`Expired ${count} cloud fallback reservation${count === 1 ? "" : "s"}.`);
+        },
+        onError: (error) => console.error("Cloud fallback reservation expiry failed.", error),
+      }).start();
+    }
+    if (offlineSyncSchedulerEnabled()) {
+      stopOfflineOrderSync = createOfflineOrderSyncScheduler({
+        syncBatch: (opts) => offlineOrderSyncService.syncPendingBatch(opts),
       }).start();
     }
     return { server, shutdown };

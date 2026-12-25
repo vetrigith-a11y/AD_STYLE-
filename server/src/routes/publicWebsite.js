@@ -16,6 +16,12 @@ import { r2Configured, storageMode } from "../config/r2.js";
 import { defaultObjectStorage } from "../services/objectStorage.js";
 import { isWebDbUnavailable, listVisibleProducts } from "../services/webDb.js";
 import { assetCandidateUrls, streamRemoteAsset } from "../services/websiteAssetProxy.js";
+import mongoose from "mongoose";
+import { offlineCatalogMirrorEnabled, offlineCloudCheckoutEnabled, offlineSnapshotMaxAgeHours } from "../config/customerCommerce.js";
+import { mirrorLiveCatalogToCloud } from "../services/cloudCatalogMirror.js";
+import { readSanitizedCloudCatalog } from "../services/cloudCheckoutService.js";
+import { sqlHealthBreakers } from "../services/sqlHealthBreaker.js";
+import { stockByIds } from "../services/sigma.js";
 import { fileOfWebPath } from "../services/websiteFiles.js";
 
 const SNAPSHOT_MIN_INTERVAL_MS = 60 * 1000;
@@ -74,6 +80,22 @@ function catalogSnapshotOptions() {
   const storage = useR2 ? defaultObjectStorage : null;
   return {
     useSnapshotFallback: process.env.CATALOG_SNAPSHOT_FALLBACK !== "false",
+    ...(offlineCloudCheckoutEnabled() ? {
+      loadProducts: () => sqlHealthBreakers.webSql.run(() => listVisibleProducts()),
+      lookup: (ids) => sqlHealthBreakers.sigmaSql.run(() => stockByIds(ids)),
+    } : {}),
+    cloudMirrorWriter: offlineCatalogMirrorEnabled()
+      ? async ({ products, stockRowsBySigmaId, stockAsOf }) => {
+        if (mongoose.connection.readyState !== 1) return;
+        await mirrorLiveCatalogToCloud({ products, stockRowsBySigmaId, stockAsOf });
+      }
+      : null,
+    cloudFallbackReader: offlineCloudCheckoutEnabled()
+      ? async () => {
+        if (mongoose.connection.readyState !== 1) return null;
+        return readSanitizedCloudCatalog({ maxAgeHours: offlineSnapshotMaxAgeHours() });
+      }
+      : null,
     snapshotReader: () => readCatalogSnapshot({ storage }),
     snapshotWriter: async (cleanCatalog) => {
       const now = Date.now();
