@@ -23,6 +23,6 @@
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "mongoose": "8.15.0"
+    "mongoose": "8.24.15"
   }
 }

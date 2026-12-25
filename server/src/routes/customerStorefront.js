@@ -157,8 +157,8 @@ async function findOrCreateGoogleCustomer(payload) {
 }
 const dummyPasswordHash = bcrypt.hashSync("invalid customer password", 12);
 const publicCustomer = (customer) => ({ id: String(customer._id), name: customer.name, email: customer.email, phone: customer.phone || "" });
-const customerRateLimit = (limit) => rateLimit({
-  windowMs: 15 * 60 * 1000,
+const customerRateLimit = (limit, windowMs = 15 * 60 * 1000) => rateLimit({
+  windowMs,
   limit,
   standardHeaders: "draft-7",
   legacyHeaders: false,
@@ -376,18 +376,18 @@ router.post("/auth/password/forgot", customerRateLimit(5), (_req, res) => {
   res.status(503).json({ error: "Password recovery email is not configured. Please contact the store." });
 });
 
-router.get("/cart", requireCustomer, asyncHandler(async (req, res) => {
+router.get("/cart", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
   return res.json(await customerCommerceSql.getCart(req.customer._id));
 }));
 
-router.put("/cart", requireCustomer, validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
+router.put("/cart", requireCustomer, customerRateLimit(60), validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
   const items = await customerCommerceSql.replaceCart(req.customer._id, req.body.items);
   res.json({ items });
 }));
 
-router.post("/cart/merge", requireCustomer, validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
+router.post("/cart/merge", requireCustomer, customerRateLimit(60), validate(z.object({ items: guestCartInput })), asyncHandler(async (req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Customer cart storage is unavailable until SQL commerce is enabled.");
   const items = await customerCommerceSql.mergeCart(req.customer._id, req.body.items);
   res.json({ items });
@@ -580,7 +580,7 @@ router.post("/payments/cancel", requireCustomer, customerRateLimit(20), ensureSq
   return res.json({ ok: true, released });
 }));
 
-router.post("/payments/webhook", asyncHandler(async (req, res) => {
+router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler(async (req, res) => {
   if (!sqlCommerceEnabled) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "SQL commerce is disabled.");
   const signature = req.get("x-razorpay-signature") || "";
   const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}), "utf8");
@@ -689,7 +689,7 @@ router.post("/payments/webhook", asyncHandler(async (req, res) => {
   }
 }));
 
-router.get("/orders", requireCustomer, asyncHandler(async (req, res) => {
+router.get("/orders", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
   if (sqlCommerceEnabled) {
     const orders = await customerCommerceSql.listCustomerOrders(req.customer._id);
     return res.json({ orders });
@@ -697,15 +697,15 @@ router.get("/orders", requireCustomer, asyncHandler(async (req, res) => {
   return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Order history is unavailable until SQL commerce is enabled.");
 }));
 
-router.get("/orders/:id", requireCustomer, asyncHandler(async (req, res) => {
+router.get("/orders/:id", requireCustomer, customerRateLimit(60), asyncHandler(async (req, res) => {
   if (sqlCommerceEnabled) {
     return res.json({ order: await customerCommerceSql.getOwnedOrder(req.customer._id, req.params.id) });
   }
   return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "Order history is unavailable until SQL commerce is enabled.");
 }));
 
-router.post("/auth/profile", requireCustomer, validate(z.object({
-  phone: z.string().trim().max(20).default(""),
+router.post("/auth/profile", requireCustomer, customerRateLimit(30), validate(z.object({
+  phone: z.string().trim().max(20).regex(/^$|^[+\d][\d\s-]{6,18}$/, "Enter a valid phone number.").default(""),
 })), asyncHandler(async (req, res) => {
   req.customer.phone = req.body.phone;
   await req.customer.save();

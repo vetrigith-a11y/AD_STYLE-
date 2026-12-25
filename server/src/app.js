@@ -36,11 +36,12 @@ app.set("trust proxy", env.trustProxy);
 
 const r2Origin = r2PublicOrigin();
 const cspConnectSrc = ["'self'", ...(r2Origin ? [r2Origin] : [])];
+const isProd = process.env.NODE_ENV === "production";
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" }, // the storefront displays uploaded images
   contentSecurityPolicy: {
     directives: {
-      "img-src": ["'self'", "data:", "blob:", "https:", "http:", ...(r2Origin ? [r2Origin] : [])],
+      "img-src": ["'self'", "data:", "blob:", "https:", ...(isProd ? [] : ["http:"]), ...(r2Origin ? [r2Origin] : [])],
       "connect-src": cspConnectSrc, // Three.js GLTFLoader CORS fetch against configured R2 origin only
       "font-src": ["'self'", "https://fonts.gstatic.com", "data:"],
       "style-src": ["'self'", "https://fonts.googleapis.com", "'unsafe-inline'"],

@@ -100,11 +100,22 @@ router.get("/me", (req, res) => res.json(me(req.user)));
 export const usernameRule = z.string().trim().regex(/^[A-Za-z0-9._-]{3,40}$/, "Use 3–40 letters, numbers, dots, dashes or underscores.");
 export const optionalEmail = z.string().trim().email("Enter a valid email address.").max(160).or(z.literal("")).default("");
 
+export const safeAvatarRule = z.string().trim().max(500).optional().default("").refine((value) => {
+  if (!value) return true;
+  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}, "Use an uploaded path or an https:// image link.");
+
 router.put("/profile", validate(z.object({
   name: z.string().trim().min(2, "Enter your name.").max(80),
   username: usernameRule.or(z.literal("")).default(""),
   email: optionalEmail,
-  avatar: z.string().trim().max(500).optional().default(""),
+  avatar: safeAvatarRule,
 }).refine((body) => body.username || body.email, { path: ["username"], message: "Keep a username or an email to sign in with." })), asyncHandler(async (req, res) => {
   const user = await req.app.locals.adminAuthRepository.updateProfile(req.user._id, {
     ...req.body,
