@@ -1,6 +1,6 @@
 import { motion } from "framer-motion";
-import { AlertTriangle, ChevronLeft, ChevronRight, ImageOff, Loader2, RefreshCw, Search, X } from "lucide-react";
-import { forwardRef, useId, useState } from "react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, ImageOff, Loader2, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import { titleCase } from "../../lib/format.js";
 
 export const cx = (...classes) => classes.filter(Boolean).join(" ");
@@ -84,6 +84,191 @@ export const Button = forwardRef(function Button({ variant = "secondary", size =
     </motion.button>
   );
 });
+
+/**
+ * Button-to-progress pill: fills horizontally left-to-right in red-orange up to 100%
+ * while an upload or publish action is active, keeping existing button geometry unchanged.
+ */
+export const ProgressButton = forwardRef(function ProgressButton({
+  variant = "secondary",
+  size = "md",
+  icon: Icon,
+  progress = null,
+  done = false,
+  busyLabel,
+  doneLabel,
+  className,
+  children,
+  disabled,
+  type = "button",
+  ...props
+}, ref) {
+  const active = progress !== null && progress !== undefined;
+  const pct = active ? Math.max(0, Math.min(100, Math.round(Number(progress) || 0))) : 0;
+  return (
+    <motion.button
+      ref={ref}
+      type={type}
+      whileTap={!active && !done ? { scale: 0.97 } : undefined}
+      disabled={disabled || active}
+      aria-busy={active || undefined}
+      className={cx(
+        "relative inline-flex shrink-0 items-center justify-center overflow-hidden font-medium whitespace-nowrap transition-[background,filter,color,box-shadow,border-color] duration-200 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        active ? "bg-white/[0.08] text-white ring-1 ring-white/15" : done ? "btn-progress-fill text-white ring-1 ring-[#f87171]/40" : BUTTON_VARIANTS[variant],
+        BUTTON_SIZES[size],
+        disabled && !active && !done && "opacity-50",
+        className,
+      )}
+      {...props}
+    >
+      {(active || done) && (
+        <span
+          aria-hidden="true"
+          className="btn-progress-fill pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-150 ease-out"
+          style={{ width: `${done ? 100 : pct}%` }}
+        />
+      )}
+      <span className="relative z-10 inline-flex items-center gap-1.5 tabular-nums">
+        {done ? (
+          <Check className={size === "sm" ? "size-3.5" : "size-4"} />
+        ) : active ? (
+          <Loader2 className={cx("animate-spin", size === "sm" ? "size-3.5" : "size-4")} />
+        ) : Icon ? (
+          <Icon className={size === "sm" ? "size-3.5" : "size-4"} />
+        ) : null}
+        <span>
+          {done ? (doneLabel || "Done") : active ? `${busyLabel ? `${busyLabel} ` : ""}${pct}%` : children}
+        </span>
+      </span>
+    </motion.button>
+  );
+});
+
+/**
+ * Press-and-hold destructive pill button: holding fills red left-to-right to 100%
+ * and triggers `onConfirm`. Releasing early smoothly cancels with zero accidental deletes.
+ */
+export function HoldToDeleteButton({
+  label = "Hold to delete",
+  busyLabel = "Deleting…",
+  durationMs = 1150,
+  size = "sm",
+  disabled = false,
+  busy = false,
+  onConfirm,
+  className,
+  icon: Icon = Trash2,
+  title,
+}) {
+  const [holding, setHolding] = useState(false);
+  const [pct, setPct] = useState(0);
+  const [confirmed, setConfirmed] = useState(false);
+  const rafRef = useRef(0);
+  const startRef = useRef(0);
+  const firedRef = useRef(false);
+
+  const stop = (reset = true) => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    setHolding(false);
+    if (reset) setPct(0);
+  };
+
+  useEffect(() => () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+  }, []);
+
+  const begin = (event) => {
+    event.stopPropagation();
+    if (disabled || busy || confirmed || rafRef.current) return;
+    if (event.type === "pointerdown" && event.button !== 0 && event.pointerType === "mouse") return;
+    firedRef.current = false;
+    setHolding(true);
+    startRef.current = performance.now();
+    const tick = (now) => {
+      const next = Math.min(100, ((now - startRef.current) / durationMs) * 100);
+      setPct(next);
+      if (next >= 100 && !firedRef.current) {
+        firedRef.current = true;
+        stop(false);
+        setConfirmed(true);
+        Promise.resolve(onConfirm?.()).finally(() => {
+          setTimeout(() => {
+            setConfirmed(false);
+            setPct(0);
+          }, 320);
+        });
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  const cancel = (event) => {
+    event?.stopPropagation();
+    if (!firedRef.current) stop(true);
+  };
+
+  const onKeyDown = (event) => {
+    if ((event.key === " " || event.key === "Enter") && !event.repeat) {
+      event.preventDefault();
+      begin(event);
+    }
+  };
+
+  const onKeyUp = (event) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      cancel(event);
+    }
+  };
+
+  const activeFill = busy || confirmed ? 100 : pct;
+
+  return (
+    <button
+      type="button"
+      disabled={disabled || busy}
+      title={title || label}
+      aria-label={label}
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={begin}
+      onPointerUp={cancel}
+      onPointerLeave={cancel}
+      onPointerCancel={cancel}
+      onKeyDown={onKeyDown}
+      onKeyUp={onKeyUp}
+      onContextMenu={(event) => event.preventDefault()}
+      className={cx(
+        "relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full font-medium whitespace-nowrap touch-none transition-[transform,box-shadow,color,border-color,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad disabled:pointer-events-none disabled:opacity-45",
+        size === "sm" ? "h-8 px-3 text-xs gap-1.5" : "h-10 px-4 text-sm gap-2",
+        holding ? "scale-[0.97] text-white ring-1 ring-[#ef4444]/70" : "bg-white/[0.06] text-ink-2 ring-1 ring-white/15 hover:text-white hover:ring-[#ef4444]/45",
+        (busy || confirmed) && "text-white ring-1 ring-[#ef4444]/60",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cx(
+          "btn-progress-fill pointer-events-none absolute inset-y-0 left-0",
+          !holding && !busy && !confirmed && "transition-[width] duration-200 ease-out",
+        )}
+        style={{ width: `${activeFill}%` }}
+      />
+      <span className="relative z-10 inline-flex items-center gap-1.5">
+        {busy ? (
+          <Loader2 className={cx("animate-spin", size === "sm" ? "size-3.5" : "size-4")} />
+        ) : confirmed ? (
+          <Check className={size === "sm" ? "size-3.5" : "size-4"} />
+        ) : (
+          <Icon className={size === "sm" ? "size-3.5" : "size-4"} />
+        )}
+        <span>{busy ? busyLabel : label}</span>
+      </span>
+    </button>
+  );
+}
 
 export function IconButton({ icon: Icon, label, className, badge, ...props }) {
   return (

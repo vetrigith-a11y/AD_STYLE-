@@ -24,6 +24,10 @@ router.use(requireCommerceSql);
 /** Short-lived RAM cache with in-flight deduplication and SWR for heavy dashboard SQL endpoints. */
 const dashCache = new Map();
 const dashInFlight = new Map();
+export function clearDashboardCache() {
+  dashCache.clear();
+  dashInFlight.clear();
+}
 function cachedDashboard(key, freshMs, staleMs, loader) {
   const hit = dashCache.get(key);
   const age = hit ? Date.now() - hit.at : Infinity;

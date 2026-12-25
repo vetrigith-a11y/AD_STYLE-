@@ -2076,6 +2076,50 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       if (!result.rowsAffected?.some((count) => count === 1)) return null;
       return orders.getById(id);
     },
+
+    async deleteById(orderId, { pool } = {}) {
+      const id = requireObjectId(orderId, "Order ID");
+      const txManager = pool ? createTransactionManager({ getPool: async () => pool, driver }) : transactions;
+      const params = { orderId: [driver.Char(24), id], link: [driver.NVarChar(300), `/orders/${id}`] };
+      return txManager.run(async (tx) => {
+        const found = await query(tx, driver, "SELECT OrderId FROM dbo.Orders WITH (UPDLOCK, HOLDLOCK) WHERE OrderId = @orderId;", {
+          orderId: params.orderId,
+        });
+        if (!found.recordset?.length) return { deleted: false, deletedCount: 0 };
+        await query(tx, driver, "UPDATE dbo.Orders SET CurrentPaymentTransactionId = NULL WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.PaymentWebhookEvents WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.PaymentTransactions WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.CouponRedemptions WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.OrderReservations WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.StockMovements WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, "DELETE FROM dbo.OrderItems WHERE OrderId = @orderId;", { orderId: params.orderId });
+        await query(tx, driver, `DELETE FROM dbo.AdminNotificationReads
+          WHERE NotificationId IN (SELECT NotificationId FROM dbo.AdminNotifications WHERE Link = @link);`, { link: params.link });
+        await query(tx, driver, "DELETE FROM dbo.AdminNotifications WHERE Link = @link;", { link: params.link });
+        const deleted = await query(tx, driver, "DELETE FROM dbo.Orders WHERE OrderId = @orderId;", { orderId: params.orderId });
+        const deletedCount = Number(deleted.rowsAffected?.[0] || 0);
+        return { deleted: deletedCount > 0, deletedCount };
+      });
+    },
+
+    async deleteAll({ pool } = {}) {
+      const txManager = pool ? createTransactionManager({ getPool: async () => pool, driver }) : transactions;
+      return txManager.run(async (tx) => {
+        await query(tx, driver, "UPDATE dbo.Orders SET CurrentPaymentTransactionId = NULL WHERE CurrentPaymentTransactionId IS NOT NULL;");
+        await query(tx, driver, "DELETE FROM dbo.PaymentWebhookEvents WHERE OrderId IS NOT NULL;");
+        await query(tx, driver, "DELETE FROM dbo.PaymentTransactions;");
+        await query(tx, driver, "DELETE FROM dbo.CouponRedemptions;");
+        await query(tx, driver, "DELETE FROM dbo.OrderReservations;");
+        await query(tx, driver, "DELETE FROM dbo.StockMovements WHERE OrderId IS NOT NULL;");
+        await query(tx, driver, "DELETE FROM dbo.OrderItems;");
+        await query(tx, driver, `DELETE FROM dbo.AdminNotificationReads
+          WHERE NotificationId IN (SELECT NotificationId FROM dbo.AdminNotifications WHERE Link LIKE N'/orders/%');`);
+        await query(tx, driver, "DELETE FROM dbo.AdminNotifications WHERE Link LIKE N'/orders/%';");
+        const deleted = await query(tx, driver, "DELETE FROM dbo.Orders;");
+        const deletedCount = Number(deleted.rowsAffected?.[0] || 0);
+        return { deletedCount };
+      });
+    },
   };
 
   const payments = {

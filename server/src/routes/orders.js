@@ -7,7 +7,8 @@ import Order, { ORDER_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES, STATUS_FLOW }
 import { placeOrder, updateOrderStatus } from "../services/orders.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
-import { asyncHandler, badRequest, escapeRegex, HttpError, notFound, pagination, pageResult, parseDate } from "../utils/http.js";
+import { asyncHandler, badRequest, escapeRegex, forbidden, HttpError, notFound, pagination, pageResult, parseDate } from "../utils/http.js";
+import { clearDashboardCache } from "./dashboard.js";
 import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
 const router = Router();
@@ -188,6 +189,32 @@ router.patch("/:id/notes", can("orders:write"), validate(z.object({ notes: z.str
   const order = await Order.findByIdAndUpdate(req.params.id, { $set: { notes: req.body.notes } }, { returnDocument: "after" }).lean();
   if (!order) throw notFound("Order");
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
+}));
+
+router.delete("/:id", can("orders:write"), asyncHandler(async (req, res) => {
+  if (!["owner", "manager"].includes(req.user?.role)) throw forbidden("Only owners and managers can delete orders.");
+  if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Order");
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.deleteAdminOrder(req.params.id);
+    if (!result?.deleted) throw notFound("Order");
+    clearDashboardCache();
+    return res.json({ deleted: true, deletedCount: result.deletedCount });
+  }
+  const deleted = await Order.findByIdAndDelete(req.params.id).lean();
+  if (!deleted) throw notFound("Order");
+  clearDashboardCache();
+  return res.json({ deleted: true, deletedCount: 1 });
+}));
+
+router.delete("/", can("settings:write"), asyncHandler(async (_req, res) => {
+  if (commerceSqlEnabled()) {
+    const result = await customerCommerceSql.deleteAllAdminOrders();
+    clearDashboardCache();
+    return res.json({ deleted: true, deletedCount: Number(result?.deletedCount || 0) });
+  }
+  const result = await Order.deleteMany({});
+  clearDashboardCache();
+  return res.json({ deleted: true, deletedCount: Number(result?.deletedCount || 0) });
 }));
 
 export default router;

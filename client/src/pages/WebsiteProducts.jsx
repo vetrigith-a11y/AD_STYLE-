@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
 import ImageUploader from "../components/ui/ImageUploader.jsx";
 import {
-  Badge, Button, CardHeader, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, Segmented, Select, Skeleton,
+  Badge, Button, CardHeader, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, ProgressButton, Segmented, Select, Skeleton,
   Table, Td, Textarea, Th, Thumb, Toggle, Tr, cx,
 } from "../components/ui/primitives.jsx";
 import { api } from "../lib/api.js";
@@ -369,6 +369,8 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
   const toast = useToast();
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
+  const [uploadPct, setUploadPct] = useState(null);
+  const [uploadDone, setUploadDone] = useState(false);
   const [lastUploadInfo, setLastUploadInfo] = useState(null);
   const { data: fileInfo, reload } = useApi(sigmaId ? filesPath(sigmaId) : null);
   const onDisk = fileInfo?.model;
@@ -381,14 +383,19 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
     if (!/\.glb$/i.test(file.name)) return toast.error("Choose a .glb file.");
     if (file.size > 100 * 1024 * 1024) return toast.error("The 3D model must be 100 MB or smaller.");
     setBusy(true);
+    setUploadDone(false);
+    setUploadPct(2);
     try {
       const res = await uploadAssetWithFallback({
         sigmaId,
         kind: "model",
         file,
         apiClient: api,
-        fallbackUpload: () => api.uploadFile(`${filesPath(sigmaId)}/model`, file, "model"),
+        onProgress: (pct) => setUploadPct((prev) => (prev === null ? pct : Math.max(prev, pct))),
+        fallbackUpload: (onProgress) => api.uploadFile(`${filesPath(sigmaId)}/model`, file, "model", "PUT", { onProgress }),
       });
+      setUploadPct(100);
+      setUploadDone(true);
       onChange({ kind: value?.kind || "tryon", validated: false, glbUrl: res.file.url });
       setLastUploadInfo(res.file.syncStatus || res.file.verified ? {
         syncStatus: res.file.syncStatus || null,
@@ -406,10 +413,12 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
       }
       reload();
       if (productId) onSaved?.();
+      setTimeout(() => setUploadDone(false), 1200);
     } catch (err) {
       toast.error(err);
     } finally {
       setBusy(false);
+      setUploadPct(null);
       if (input.current) input.current.value = "";
     }
     return undefined;
@@ -446,7 +455,18 @@ function Model3DField({ sigmaId, value, onChange, productId, onSaved, disabled }
             </p>
           )}
         </div>
-        <Button size="sm" icon={busy ? Loader2 : Upload} disabled={disabled || busy || !sigmaId} onClick={() => input.current?.click()}>{value?.glbUrl ? "Replace .glb" : "Upload .glb"}</Button>
+        <ProgressButton
+          size="sm"
+          icon={Upload}
+          progress={uploadPct}
+          done={uploadDone}
+          busyLabel="Uploading"
+          doneLabel="Uploaded"
+          disabled={disabled || busy || !sigmaId}
+          onClick={() => input.current?.click()}
+        >
+          {value?.glbUrl ? "Replace .glb" : "Upload .glb"}
+        </ProgressButton>
         {value?.glbUrl && <Button size="sm" variant="ghost" icon={Trash2} disabled={disabled || busy} onClick={remove}>Remove</Button>}
         <input ref={input} type="file" accept=".glb,model/gltf-binary" className="hidden" onChange={(e) => upload(e.target.files?.[0])} />
       </div>
@@ -528,8 +548,14 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
   const { data, error, reload } = useApi(activeProductId ? `/website-products/${activeProductId}` : null);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [publishPct, setPublishPct] = useState(null);
+  const [publishDone, setPublishDone] = useState(false);
+  const publishTimer = useRef(null);
   const [errors, setErrors] = useState({});
   const [selectedColourTab, setSelectedColourTab] = useState("");
+  useEffect(() => () => {
+    if (publishTimer.current) clearInterval(publishTimer.current);
+  }, []);
 
   useEffect(() => {
     if (data?.product) {
@@ -655,6 +681,15 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
   const save = async (websiteVisible = form.websiteVisible, { continueToDiscovery = false } = {}) => {
     setSaving(true);
     setErrors({});
+    const animatePublish = websiteVisible && !continueToDiscovery;
+    if (animatePublish) {
+      setPublishDone(false);
+      setPublishPct(14);
+      if (publishTimer.current) clearInterval(publishTimer.current);
+      publishTimer.current = setInterval(() => {
+        setPublishPct((prev) => (prev === null ? 14 : prev < 86 ? Math.min(86, prev + Math.max(2, Math.round((88 - prev) * 0.24))) : prev));
+      }, 120);
+    }
     try {
       const body = { ...bodyOf(form), websiteVisible };
       if (editing) await api.patch(`/website-products/${activeProductId}`, body);
@@ -665,16 +700,29 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
           setForm(formOf(result.product));
         }
       }
+      if (animatePublish) {
+        if (publishTimer.current) clearInterval(publishTimer.current);
+        publishTimer.current = null;
+        setPublishPct(100);
+        setPublishDone(true);
+        await new Promise((r) => setTimeout(r, 420));
+      }
       toast.success(continueToDiscovery
         ? "Draft saved. Upload a reference photo, then click Find images."
         : websiteVisible ? "Saved and shown on the website." : "Saved (hidden from the website).");
       onSaved();
       if (!continueToDiscovery) onClose();
     } catch (err) {
+      if (publishTimer.current) clearInterval(publishTimer.current);
+      publishTimer.current = null;
       setErrors(err.fields || {});
       toast.error(err);
     } finally {
+      if (publishTimer.current) clearInterval(publishTimer.current);
+      publishTimer.current = null;
       setSaving(false);
+      setPublishPct(null);
+      setPublishDone(false);
     }
   };
 
@@ -710,7 +758,17 @@ export function WebsiteEditor({ productId, sigmaProduct, inline = false, default
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
         {!editing && <Button loading={saving} disabled={saving} onClick={() => save(false, { continueToDiscovery: true })}>Save Draft & Find Images</Button>}
         <Button loading={saving} disabled={saving} onClick={() => save(false)}>{editing && form.websiteVisible ? "Save & hide" : "Save as Draft"}</Button>
-        <Button variant="primary" loading={saving} disabled={saving || (sigmaProduct && !sigmaProduct.status)} onClick={() => save(true)}>{editing && form.websiteVisible ? "Save" : "Publish to Website"}</Button>
+        <ProgressButton
+          variant="primary"
+          progress={publishPct}
+          done={publishDone}
+          busyLabel={editing && form.websiteVisible ? "Saving" : "Publishing"}
+          doneLabel={editing && form.websiteVisible ? "Saved" : "Published"}
+          disabled={saving || (sigmaProduct && !sigmaProduct.status)}
+          onClick={() => save(true)}
+        >
+          {editing && form.websiteVisible ? "Save" : "Publish to Website"}
+        </ProgressButton>
       </>}>
       {error ? <ErrorState error={error} onRetry={reload} /> : !form ? <Skeleton className="h-96" /> : (
         <fieldset disabled={readOnly || saving} className="space-y-6">

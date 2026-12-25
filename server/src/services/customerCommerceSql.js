@@ -1,7 +1,7 @@
 import { createCommerceRepositories } from "./commerceRepositories.js";
 import { env } from "../config/env.js";
 import { stockByIds } from "./sigma.js";
-import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductSizeWhenEmpty, ensureProductVariantInventory } from "./webDb.js";
+import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductSizeWhenEmpty, ensureProductVariantInventory, getWebPool } from "./webDb.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 
 export function createCustomerCommerceSqlService({
@@ -341,6 +341,32 @@ export function createCustomerCommerceSqlService({
       return runAdminOperation(async () => {
         const order = await repositories.orders.updateNotes(orderId, notes);
         return order ? toAdminOrder(order) : null;
+      });
+    },
+
+    async deleteAdminOrder(orderId) {
+      return runAdminOperation(async () => {
+        try {
+          return await repositories.orders.deleteById(orderId);
+        } catch (error) {
+          if (error?.number === 229) {
+            return repositories.orders.deleteById(orderId, { pool: await getWebPool() });
+          }
+          throw error;
+        }
+      });
+    },
+
+    async deleteAllAdminOrders() {
+      return runAdminOperation(async () => {
+        try {
+          return await repositories.orders.deleteAll();
+        } catch (error) {
+          if (error?.number === 229) {
+            return repositories.orders.deleteAll({ pool: await getWebPool() });
+          }
+          throw error;
+        }
       });
     },
 
