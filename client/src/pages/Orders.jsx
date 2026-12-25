@@ -59,21 +59,25 @@ export default function Orders() {
             options={[{ value: "", label: "All", count: totalAll }, ...ORDER_STATUSES.map((status) => ({ value: status, label: titleCase(status), count: counts[status] || 0 }))]}
           />
         </div>
-        <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <SearchInput value={searchText} onChange={setSearchText} placeholder="Order ID, customer, email, phone…" className="sm:col-span-2 lg:col-span-2" />
-          <Select value={filters.paymentStatus} onChange={(event) => setFilters({ paymentStatus: event.target.value })} aria-label="Payment status">
-            <option value="">Any payment status</option>
-            {PAYMENT_STATUSES.map((status) => <option key={status} value={status}>{titleCase(status)}</option>)}
-          </Select>
-          <Select value={filters.sort} onChange={(event) => setFilters({ sort: event.target.value })} aria-label="Sort">
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="total-desc">Highest total</option>
-            <option value="total-asc">Lowest total</option>
-          </Select>
-          <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-1">
-            <Field label="From" className="flex-1"><Input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => setFilters({ from: event.target.value })} /></Field>
-            <Field label="To" className="flex-1"><Input type="date" value={filters.to} min={filters.from || undefined} onChange={(event) => setFilters({ to: event.target.value })} /></Field>
+        <div className="mb-5 space-y-3">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+            <SearchInput value={searchText} onChange={setSearchText} placeholder="Order ID, customer, email, phone…" className="min-w-0 flex-1" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:shrink-0">
+              <Select value={filters.paymentStatus} onChange={(event) => setFilters({ paymentStatus: event.target.value })} aria-label="Payment status" className="min-w-0 lg:w-48">
+                <option value="">Any payment status</option>
+                {PAYMENT_STATUSES.map((status) => <option key={status} value={status}>{titleCase(status)}</option>)}
+              </Select>
+              <Select value={filters.sort} onChange={(event) => setFilters({ sort: event.target.value })} aria-label="Sort" className="min-w-0 lg:w-44">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="total-desc">Highest total</option>
+                <option value="total-asc">Lowest total</option>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:max-w-md">
+            <Field label="From" className="min-w-0"><Input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => setFilters({ from: event.target.value })} className="w-full min-w-0" /></Field>
+            <Field label="To" className="min-w-0"><Input type="date" value={filters.to} min={filters.from || undefined} onChange={(event) => setFilters({ to: event.target.value })} className="w-full min-w-0" /></Field>
           </div>
         </div>
         {filtered && (
