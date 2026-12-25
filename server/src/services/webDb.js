@@ -675,6 +675,33 @@ export async function ensureProductVariantInventory({ productId, colourId, size,
   }
 }
 
+/** Idempotently insert a requested size only when the product has zero configured ProductSizes rows. */
+export async function ensureProductSizeWhenEmpty({ productId, size }) {
+  const pid = Number(productId);
+  const sz = S(size, 12);
+  if (!Number.isInteger(pid) || pid <= 0 || !sz) return null;
+  const pool = await getWebPool();
+  const exact = await q(pool, "SELECT TOP (1) Size FROM dbo.ProductSizes WHERE ProductId = @pid AND Size = @sz", {
+    pid: [sql.Int, pid],
+    sz: [sql.NVarChar(12), sz],
+  });
+  if (exact.length) return exact[0].Size;
+  const count = await q(pool, "SELECT COUNT_BIG(*) AS Cnt FROM dbo.ProductSizes WHERE ProductId = @pid", {
+    pid: [sql.Int, pid],
+  });
+  if (Number(count[0]?.Cnt || 0) > 0) return null; // respect explicit admin-configured sizes
+  try {
+    await q(pool, "INSERT dbo.ProductSizes (ProductId, Size) VALUES (@pid, @sz)", {
+      pid: [sql.Int, pid],
+      sz: [sql.NVarChar(12), sz],
+    });
+    return sz;
+  } catch (error) {
+    if (isUniqueViolation(error)) return sz;
+    throw error;
+  }
+}
+
 /** Idempotently ensure CheckoutLocks rows exist for the given { resourceType, resourceKey } pairs. */
 export async function ensureCheckoutLocks(resources) {
   const list = Array.isArray(resources) ? resources : [];

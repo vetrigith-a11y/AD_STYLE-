@@ -1,7 +1,7 @@
 import { createCommerceRepositories } from "./commerceRepositories.js";
 import { env } from "../config/env.js";
 import { stockByIds } from "./sigma.js";
-import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductVariantInventory } from "./webDb.js";
+import { ensureCheckoutLocks, ensureDefaultProductColour, ensureProductSizeWhenEmpty, ensureProductVariantInventory } from "./webDb.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 
 export function createCustomerCommerceSqlService({
@@ -9,6 +9,7 @@ export function createCustomerCommerceSqlService({
   normalizeItems = async (items) => items,
   readSigmaStock = stockByIds,
   ensureDefaultColour = ensureDefaultProductColour,
+  ensureSizeWhenEmpty = ensureProductSizeWhenEmpty,
   ensureVariantInventory = ensureProductVariantInventory,
   ensureLocks = ensureCheckoutLocks,
   reservationMinutes = env.checkoutReservationMinutes,
@@ -244,6 +245,7 @@ export function createCustomerCommerceSqlService({
           shippingAddress,
           readLiveStock: readSigmaStock,
           ensureDefaultColour,
+          ensureSizeWhenEmpty,
           ensureVariantInventory,
           ensureLocks,
           fallbackSettings,

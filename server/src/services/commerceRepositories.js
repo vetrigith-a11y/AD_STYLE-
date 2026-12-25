@@ -396,7 +396,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return variantSkuColPromise;
   }
 
-  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn = null, ensureVariantInventoryFn = null) {
+  async function ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn = null, ensureVariantInventoryFn = null, ensureSizeWhenEmptyFn = null) {
     const productRes = await query(runner, driver, `SELECT TOP (1)
         ProductId, WebsiteId, SigmaProductId, Name, DisplayName, Sku, Price, PriceConfirmed
       FROM dbo.Products
@@ -448,12 +448,16 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     }
     const colourId = Number(colourRes.recordset[0].ColourId);
 
-    const sizeRes = await query(runner, driver, `SELECT TOP (1) Size
+    let sizeRes = await query(runner, driver, `SELECT TOP (1) Size
       FROM dbo.ProductSizes
       WHERE ProductId = @productId AND Size = @size;`, {
       productId: [driver.Int, productId],
       size: [driver.NVarChar(12), item.size],
     });
+    if (!sizeRes.recordset?.length && ensureSizeWhenEmptyFn) {
+      const insertedSize = await ensureSizeWhenEmptyFn({ productId, size: item.size });
+      if (insertedSize) sizeRes = { recordset: [{ Size: insertedSize }] };
+    }
     if (!sizeRes.recordset?.length) {
       console.warn("[checkout] variant skip: size missing in ProductSizes", { websiteId: item.productId, size: item.size });
       return false;
@@ -529,7 +533,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
     return true;
   }
 
-  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null, ensureDefaultColourFn = null, ensureVariantInventoryFn = null } = {}) {
+  async function resolveCheckoutItems(items, runner, { autoSeedFromSigma = false, readLiveStockFn = null, ensureDefaultColourFn = null, ensureVariantInventoryFn = null, ensureSizeWhenEmptyFn = null } = {}) {
     const options = normalizeCheckoutOptions(items);
     const resolved = [];
     for (const item of options) {
@@ -558,7 +562,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       });
       let result = await fetchVariant();
       if (result.recordset?.length === 0 && autoSeedFromSigma) {
-        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn, ensureVariantInventoryFn);
+        const seeded = await ensureMissingCheckoutVariant(runner, item, readLiveStockFn, ensureDefaultColourFn, ensureVariantInventoryFn, ensureSizeWhenEmptyFn);
         if (seeded) result = await fetchVariant();
       }
       if (result.recordset?.length !== 1) {
@@ -2654,6 +2658,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
       liveStock,
       readLiveStock,
       ensureDefaultColour,
+      ensureSizeWhenEmpty,
       ensureVariantInventory,
       ensureLocks,
       fallbackSettings,
@@ -2675,6 +2680,7 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         autoSeedFromSigma: true,
         readLiveStockFn: liveReader,
         ensureDefaultColourFn: ensureDefaultColour || null,
+        ensureSizeWhenEmptyFn: ensureSizeWhenEmpty || null,
         ensureVariantInventoryFn: ensureVariantInventory || null,
       });
       if (ensureLocks) {
