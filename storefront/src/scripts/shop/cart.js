@@ -16,8 +16,17 @@ export function addToCart(it,ci,size,qty){
     else toast(it.avail&&it.avail.status==='out_of_stock'?'Out of stock right now':'Ask in the shop or on WhatsApp for stock');
     return false;
   }
-  toast('Purchases are temporarily unavailable.');
-  return false;
+  var q=Math.max(1,Math.min(9,parseInt(qty,10)||1));
+  var found=cart.find(function(r){return r.id===it.id&&r.ci===ci&&r.size===size});
+  var maxStock=(it.avail&&typeof it.avail.stock==='number'&&it.avail.stock>0)?Math.min(9,it.avail.stock):9;
+  if(found){
+    found.q=Math.max(1,Math.min(maxStock,found.q+q));
+  }else{
+    cart.push({id:it.id,ci:ci,size:size,q:Math.min(maxStock,q)});
+  }
+  saveCart();
+  renderCart();
+  return true;
 }
 export function cartTotal(){return cart.reduce(function(s,r){return s+ITEMS[r.id].price*r.q},0)}
 export function sizeTxt(it,size){return (it.cat==='shoes'?'UK ':sizeWord(it)==='Waist (inches)'?'Waist ':'')+size}
@@ -66,6 +75,7 @@ $('wish-open').onclick=function(){openBag('saved')};
 $('bag-close').onclick=closeBag;
 $('scrim').onclick=closeBag;
 $('bag-clear').onclick=function(){cart=[];saveCart();renderCart();toast('Bag cleared')};
+var coBtn=$('checkout');if(coBtn)coBtn.onclick=function(){if(!cart.length){toast('Your bag is empty');return}closeBag();window.dispatchEvent(new CustomEvent('checkout:open'))};
 window.addEventListener('cart:changed',function(){restoreCart();renderCart()});
 document.querySelector('.dtabs').addEventListener('click',function(e){var b=e.target.closest('[data-dm]');if(!b)return;dmode=b.dataset.dm;renderCart()});
 $('dlist').addEventListener('click',function(e){

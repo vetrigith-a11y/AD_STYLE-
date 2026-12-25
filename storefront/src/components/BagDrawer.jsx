@@ -8,9 +8,9 @@ export default function BagDrawer() {
       <div className="dlist" id="dlist"></div>
       <div className="dfoot" id="dfoot">
         <div className="dtot">Total <span id="dtot">&#8377;0</span></div>
-        <button className="btn solid brand" type="button" id="checkout" disabled>Checkout unavailable</button>{' '}
+        <button className="btn solid brand" type="button" id="checkout">Checkout / Pay now</button>{' '}
         <button className="btn sm" type="button" id="bag-clear">Clear bag</button>
-        <p>Checkout and payments are temporarily disabled.</p>
+        <p>Secure online checkout via Razorpay (UPI, Cards, Net Banking, Wallets).</p>
       </div>
     </aside>
     </>
