@@ -347,7 +347,7 @@ router.get("/auth/google/callback", customerRateLimit(20), asyncHandler(async (r
   return res.redirect(302, appendQuery(returnTo, { googleAuth: "ok" }));
 }));
 
-router.get("/auth/session", (req, res, next) => {
+function handleAuthSession(req, res, next) {
   if (!req.cookies?.[CUSTOMER_SESSION_COOKIE]) return res.json({ signedIn: false });
   return requireCustomer(req, res, (error) => {
     if (error) {
@@ -359,7 +359,10 @@ router.get("/auth/session", (req, res, next) => {
     }
     return res.json({ signedIn: true, customer: publicCustomer(req.customer) });
   });
-});
+}
+
+router.get("/auth/session", handleAuthSession);
+router.get("/me", handleAuthSession);
 
 router.post("/auth/logout", asyncHandler(async (req, res) => {
   const token = req.cookies?.[CUSTOMER_SESSION_COOKIE];

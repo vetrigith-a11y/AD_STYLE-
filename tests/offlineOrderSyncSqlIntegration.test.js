@@ -19,8 +19,9 @@ const SYNTHETIC_SIGMA_ID = "TEST-9001";
 const ORDER_1_ID = "bbbbbbbbbbbbbbbbbbbbbbbb"; // Normal sync + paylater normalization
 const ORDER_2_ID = "cccccccccccccccccccccccc"; // Stock conflict (Sigma=1 < qty=2)
 const ORDER_3_ID = "dddddddddddddddddddddddd"; // Duplicate ProviderPaymentId
-const ORDER_4_ID = "eeeeeeeeeeeeeeeeeeeeeeee"; // Pre-commit blank ColourName rollback
-const ALL_SYNTHETIC_ORDER_IDS = [ORDER_1_ID, ORDER_2_ID, ORDER_3_ID, ORDER_4_ID];
+const ORDER_4_ID = "eeeeeeeeeeeeeeeeeeeeeeee"; // Blank ColourName -> safe variant_not_found manual review
+const ORDER_5_ID = "ffffffffffffffffffffffff"; // Real mid-transaction SQL rollback (OrderItems CHECK)
+const ALL_SYNTHETIC_ORDER_IDS = [ORDER_1_ID, ORDER_2_ID, ORDER_3_ID, ORDER_4_ID, ORDER_5_ID];
 const BASELINE_VARIANT_QTY = 5;
 
 /**
@@ -277,8 +278,8 @@ describe("executeCloudOrderSqlSync live AD_STYLE_COMMERCE_TEST integration", { s
       });
       assert.equal(dup.outcome, "duplicate_payment_conflict");
 
-      // 5. Blank ColourName rollback BEFORE commit
-      const badOrder = syntheticOrder({
+      // 5a. Blank ColourName on live SQL -> variant_not_found -> preserved as safe manual-review conflict
+      const blankColourOrder = syntheticOrder({
         _id: ORDER_4_ID,
         orderNumber: "ADS-C-990004",
         items: [{ ...syntheticOrder().items[0], colorName: "" }],
@@ -291,20 +292,48 @@ describe("executeCloudOrderSqlSync live AD_STYLE_COMMERCE_TEST integration", { s
           paidAt: new Date("2026-12-25T10:07:00.000Z"),
         },
       });
-      await assert.rejects(() => executeCloudOrderSqlSync(badOrder, {
+      const blankColourRes = await executeCloudOrderSqlSync(blankColourOrder, {
         pool,
         sqlLib: sql,
         readSigmaStock: async () => BASELINE_VARIANT_QTY,
         lookupCatalogueColour: async () => "",
-      }));
+      });
+      assert.equal(blankColourRes.outcome, "stock_conflict");
+      assert.ok(String(blankColourRes.conflictCode).startsWith("variant_not_found:"));
 
-      // 6. Verify post-test deltas against baseline
+      // 5b. Genuine mid-transaction SQL rollback (Orders INSERT succeeds, OrderItems fails CK_OrderItems_Amounts)
+      const rollbackOrder = syntheticOrder({
+        _id: ORDER_5_ID,
+        orderNumber: "ADS-C-990005",
+        items: [{ ...syntheticOrder().items[0], unitPrice: 1000, quantity: 2, lineTotal: 1999 }],
+        subtotal: 2000,
+        total: 2000,
+        payment: {
+          method: "upi",
+          provider: "razorpay",
+          providerOrderId: "order_test_rb_005",
+          providerPaymentId: "pay_test_rb_005",
+          status: "paid",
+          paidAt: new Date("2026-12-25T10:08:00.000Z"),
+        },
+      });
+      await assert.rejects(() => executeCloudOrderSqlSync(rollbackOrder, {
+        pool,
+        sqlLib: sql,
+        readSigmaStock: async () => BASELINE_VARIANT_QTY,
+      }));
+      const rbCheck = await pool.request()
+        .input("rbId", sql.Char(24), ORDER_5_ID)
+        .query(`SELECT COUNT(*) AS C FROM dbo.Orders WHERE OrderId = @rbId;`);
+      assert.equal(Number(rbCheck.recordset[0].C), 0);
+
+      // 6. Verify post-test deltas against baseline (ORDER_1 synced, ORDER_2 conflict, ORDER_4 blank-colour conflict)
       const after = await captureBaseline(pool);
-      assert.equal(after.counts.Orders - baseline.counts.Orders, 2);
-      assert.equal(after.counts.OrderItems - baseline.counts.OrderItems, 2);
-      assert.equal(after.counts.PaymentTransactions - baseline.counts.PaymentTransactions, 2);
+      assert.equal(after.counts.Orders - baseline.counts.Orders, 3);
+      assert.equal(after.counts.OrderItems - baseline.counts.OrderItems, 3);
+      assert.equal(after.counts.PaymentTransactions - baseline.counts.PaymentTransactions, 3);
       assert.equal(after.counts.StockMovements - baseline.counts.StockMovements, 1);
-      assert.equal(after.counts.AdminNotifications - baseline.counts.AdminNotifications, 2);
+      assert.equal(after.counts.AdminNotifications - baseline.counts.AdminNotifications, 3);
       assert.equal(after.stock[0].OnHandQty, originalQty - 2);
 
       const moveRow = await pool.request()

@@ -136,15 +136,34 @@ async function getCachedPublicCatalog() {
   return refreshCatalogInBackground();
 }
 
+export function warmPublicCatalogCache() {
+  return getCachedPublicCatalog().catch(() => null);
+}
+
 const router = Router();
 
-router.use(rateLimit({
+const staticAssetRateLimit = rateLimit({
   windowMs: 60 * 1000,
-  limit: 120,
+  limit: 600,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many asset requests. Please try again in a minute." },
+});
+
+const catalogRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 180,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Too many requests. Please try again in a minute." },
-}));
+});
+
+router.use((req, res, next) => {
+  if (req.path.startsWith("/images/") || req.path.startsWith("/models/")) {
+    return staticAssetRateLimit(req, res, next);
+  }
+  return catalogRateLimit(req, res, next);
+});
 
 const fail = (res, error, next) => {
   if (isWebDbUnavailable(error)) {

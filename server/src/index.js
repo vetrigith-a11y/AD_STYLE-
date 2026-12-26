@@ -9,6 +9,7 @@ import { customerCommerceSql } from "./services/customerCommerceSql.js";
 import { createGracefulShutdown } from "./services/gracefulShutdown.js";
 import { createOfflineOrderSyncScheduler } from "./services/offlineOrderSyncScheduler.js";
 import { offlineOrderSyncService } from "./services/offlineOrderSyncService.js";
+import { warmPublicCatalogCache } from "./routes/publicWebsite.js";
 import { closePool as closeSigmaPool } from "./services/sqlServer.js";
 import { closeWebPool } from "./services/webDb.js";
 import { createReservationExpiryScheduler } from "./services/reservationExpiryScheduler.js";
@@ -41,7 +42,12 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
     stage = "commerce-flags";
     assertCommerceFlagsConsistent();
     stage = "mongodb-connect";
-    await mongoose.connect(env.mongoUri);
+    await mongoose.connect(env.mongoUri, {
+      maxPoolSize: 25,
+      minPoolSize: 1,
+      serverSelectionTimeoutMS: 10_000,
+      socketTimeoutMS: 45_000,
+    });
     console.info(`MongoDB connected (${mongoose.connection.name}).`);
     stage = "admin-auth-check";
     try {
@@ -88,6 +94,9 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
       stopOfflineOrderSync = createOfflineOrderSyncScheduler({
         syncBatch: (opts) => offlineOrderSyncService.syncPendingBatch(opts),
       }).start();
+    }
+    if (process.env.AD_STYLE_TEST_MODE !== "1") {
+      setTimeout(() => { warmPublicCatalogCache().catch(() => {}); }, 250).unref?.();
     }
     return { server, shutdown };
   } catch (error) {
