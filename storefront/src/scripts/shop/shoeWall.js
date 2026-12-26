@@ -402,12 +402,18 @@ export function initShoeWall(){
       var js=function(s){return new Promise(function(res,rej){var el=document.createElement('script');el.src=s;el.onload=res;el.onerror=function(){rej(new Error('3D library'))};document.head.appendChild(el)})};
       return (window.THREE?Promise.resolve():(window.__adsThree||js(base+'build/three.min.js'))).then(function(){return Promise.all([THREE.GLTFLoader?0:(window.__adsGLTF||(window.__adsGLTF=js(base+'examples/js/loaders/GLTFLoader.js'))),THREE.OrbitControls?0:(window.__adsOC||(window.__adsOC=js(base+'examples/js/controls/OrbitControls.js')))])});
     }
-    function stop3D(){if(V3.raf)cancelAnimationFrame(V3.raf);V3.raf=0}
+    function stop3D(){if(V3.raf)cancelAnimationFrame(V3.raf);V3.raf=0;if(V3.loadTimer){clearTimeout(V3.loadTimer);V3.loadTimer=0}}
     function start3D(it){
       var box=q('.sp-3d'),msg=q('.sp-3dmsg'),cv=q('.sp-cv');msg.textContent='Loading the 3D model…';
       var model=it.model3d,url=srcOf(model&&typeof model==='object'?model.glbUrl:model);
       if(!url){msg.textContent='The 3D model could not be loaded. The photos are still available.';return}
+      var reqId=(V3.reqId=(V3.reqId||0)+1);
+      if(V3.loadTimer)clearTimeout(V3.loadTimer);
+      V3.loadTimer=setTimeout(function(){
+        if(V3.reqId===reqId&&V3.url!==url){msg.textContent='This 3D model is taking too long to load. Photos are still available.'}
+      },25000);
       need3D().then(function(){
+        if(V3.reqId!==reqId)return;
         var T=THREE;
         if(!V3.r){V3.r=new T.WebGLRenderer({canvas:cv,antialias:true,alpha:true});V3.r.outputEncoding=T.sRGBEncoding;V3.r.toneMapping=T.ACESFilmicToneMapping;
           V3.scene=new T.Scene();V3.cam=new T.PerspectiveCamera(30,1,.01,50);
@@ -418,8 +424,10 @@ export function initShoeWall(){
           V3.ctl.addEventListener('end',function(){V3.drag=false;V3.act=performance.now();wake3D()});
           document.addEventListener('visibilitychange',function(){if(!document.hidden&&mode==='3d')wake3D()});
           window.addEventListener('resize',function(){if(mode==='3d'){V3.dirty=true;wake3D()}});}
-        if(V3.url===url&&V3.obj){msg.textContent='';V3.dirty=true;wake3D();return}
+        if(V3.url===url&&V3.obj){if(V3.loadTimer){clearTimeout(V3.loadTimer);V3.loadTimer=0}msg.textContent='';V3.dirty=true;wake3D();return}
         V3.loader.load(url,function(g){
+          if(V3.reqId!==reqId)return;
+          if(V3.loadTimer){clearTimeout(V3.loadTimer);V3.loadTimer=0}
           if(V3.obj)V3.scene.remove(V3.obj);V3.obj=g.scene;V3.url=url;
           var b=new T.Box3().setFromObject(V3.obj),c=b.getCenter(new T.Vector3()),s=b.getSize(new T.Vector3()),r=Math.max(s.x,s.y,s.z);
           V3.obj.position.sub(c);V3.scene.add(V3.obj);
@@ -427,8 +435,8 @@ export function initShoeWall(){
           /* start side-on, like the photos */
           V3.cam.position.set(s.x>=s.z?0:dist,r*.12,s.x>=s.z?dist:0);V3.ctl.target.set(0,0,0);V3.ctl.minDistance=dist*.45;V3.ctl.maxDistance=dist*1.8;V3.ctl.update();
           msg.textContent='';V3.dirty=true;wake3D();
-        },undefined,function(){msg.textContent='The 3D model could not be loaded. The photos are still available.'});
-      }).catch(function(){msg.textContent='3D needs an internet connection. The photos are still available.'});
+        },undefined,function(){if(V3.reqId===reqId){if(V3.loadTimer){clearTimeout(V3.loadTimer);V3.loadTimer=0}msg.textContent='The 3D model could not be loaded. The photos are still available.'}});
+      }).catch(function(){if(V3.reqId===reqId){if(V3.loadTimer){clearTimeout(V3.loadTimer);V3.loadTimer=0}msg.textContent='3D needs an internet connection. The photos are still available.'}});
     }
     function wake3D(){
       if(V3.raf||!V3.r||mode!=='3d'||document.hidden)return;

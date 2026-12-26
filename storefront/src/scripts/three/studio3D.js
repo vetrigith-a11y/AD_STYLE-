@@ -151,7 +151,7 @@ app.addEventListener('click',function(e){
   else if(a==='take'&&focus)takeOff(slotOf(focus));
   else if(a==='full'&&focus)openProduct(ITEMS[focus],colOf[focus]||0,false,sizeOf[focus]);
   else if(a==='addall')addAll();
-  else if(t.id==='st-clear'){SLOTS.forEach(function(s){look[s]=null});saveLook();repaint();E.sync()}
+  else if(t.id==='st-clear'){SLOTS.forEach(function(s){look[s]=null});focus=null;saveLook();repaint();E.sync()}
   else if(t.dataset.view!==undefined)E.view(+t.dataset.view);
   else if(t.id==='st-spin')E.spin(!E.spinning);
   else if(t.id==='st-zin')E.zoom(.78);

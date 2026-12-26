@@ -34,7 +34,7 @@ export function initRack3D(){
      (models are built in the avatar's frame, like the tee), in rail order; the old tee is the fallback */
   var LIST=[];
   Object.keys(STORE).forEach(function(k){var a=STORE[k];if(Array.isArray(a))a.forEach(function(it){
-    if(it&&it.rail&&it.model3d&&it.model3d.glbUrl)LIST.push({g:{id:it.id,file:srcOf(it.model3d.glbUrl)},it:it})})});
+    if(it&&it.rail&&it.cat!=='shoes'&&it.model3d&&it.model3d.glbUrl)LIST.push({g:{id:it.id,file:srcOf(it.model3d.glbUrl)},it:it})})});
   LIST.sort(function(a,b){return (a.it.railOrder||0)-(b.it.railOrder||0)});
   if(!LIST.length)GARMENTS.forEach(function(g){var it=findItem(g.id);if(it)LIST.push({g:g,it:it})});
   if(!LIST.length){sec.style.display='none';return}

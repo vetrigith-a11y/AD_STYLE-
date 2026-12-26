@@ -34,7 +34,7 @@
 .vnav.prev{left:12px}.vnav.next{right:12px}
 .vmain[data-n="1"] .vnav{display:none}
 .vside{position:relative;display:flex;flex-direction:column;gap:18px;min-width:0;padding-top:4px}
-.vside h3{margin:0;font-family:var(--f-display);font-weight:500;font-size:clamp(30px,3.6vw,46px);line-height:1.04;padding-right:44px}
+.vside h3{margin:0;font-family:var(--f-display);font-weight:500;font-size:clamp(30px,3.6vw,46px);line-height:1.04;padding-right:44px;overflow-wrap:anywhere;word-break:break-word}
 .vprice{margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;font:500 24px var(--f-mono)}
 .vprice b{font-weight:500}
 .vprice s{font-size:15px;color:#8a8a86;font-weight:400}

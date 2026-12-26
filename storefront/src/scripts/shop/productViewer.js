@@ -2,7 +2,7 @@ import { $, esc, toast, shake, reduce, clamp } from '../core/utils.js';
 import { SECL, priceHTML, dotsHTML, sizeWord, sizeBtns, oosOf, viewsOf } from './products.js';
 import { NOPHOTO, WA_NUM } from '../../data/catalog.js';
 import { wish, toggleWish } from './wishlist.js';
-import { closeBag, addToCart } from './cart.js';
+import { closeBag, addToCart, maxStockOf, cart } from './cart.js';
 import { CARE, STORE, ITEMS } from '../../data/store.js';
 
 /* ---------- product page + quick view (one dialog, two modes) ---------- */
@@ -26,6 +26,8 @@ export function vsync(){
   $('v-sizelabel').textContent=sizeWord(it);
   $('v-sizes').innerHTML=sizeBtns(it,'sz',vs.size);
   $('v-sizenote').textContent=(it.avail&&it.avail.label)||'';
+  var maxStock=maxStockOf(vs.it);
+  if(maxStock>0&&vs.qty>maxStock)vs.qty=maxStock;
   $('v-qty').textContent=vs.qty;
   $('v-wishbtn').dataset.wish=it.id;$('v-wishbtn').setAttribute('aria-pressed',String(wish.indexOf(it.id)>=0));
   $('v-full').hidden=!vs.quick;
@@ -92,11 +94,18 @@ $('v-sizes').addEventListener('click',function(e){
 });
 document.querySelector('.vqty').addEventListener('click',function(e){
   var b=e.target.closest('[data-vq]');if(!b)return;
-  vs.qty=Math.max(1,Math.min(9,vs.qty+(+b.dataset.vq)));$('v-qty').textContent=vs.qty;
+  var d=+b.dataset.vq,maxStock=maxStockOf(vs.it);
+  if(d>0){
+    if(maxStock<=0){toast('Out of stock right now');return}
+    if(vs.qty>=maxStock){toast('Only '+maxStock+' left in stock — no more stock available');return}
+  }
+  vs.qty=Math.max(1,Math.min(Math.max(1,maxStock),vs.qty+d));$('v-qty').textContent=vs.qty;
 });
 $('v-add').onclick=function(){
   if(!vs.size){toast('Please select a size');shake($('v-sizes'));return}
-  if(addToCart(vs.it,vs.ci,vs.size,vs.qty))toast(vs.it.name+' added to your bag');
+  var prev=cart.find(function(r){return r.id===vs.it.id&&r.ci===vs.ci&&r.size===vs.size});
+  var prevQ=prev?prev.q:0;
+  if(addToCart(vs.it,vs.ci,vs.size,vs.qty)&&prevQ+vs.qty<=maxStockOf(vs.it))toast(vs.it.name+' added to your bag');
 };
 $('v-wishbtn').onclick=function(){toggleWish(vs.it.id)};
 $('v-wa').onclick=function(){

@@ -42,6 +42,7 @@ body.logo-in .nav>.brand,.nav.solid>.brand{opacity:1}
   .mdock-pill.on{opacity:1}
   .mdock a{position:relative;z-index:1;white-space:nowrap;text-decoration:none;color:rgba(255,255,255,.78);font:500 11px var(--f-mono);letter-spacing:.08em;text-transform:uppercase;padding:10px 12px;border-radius:999px;transition:color .26s ease;-webkit-tap-highlight-color:transparent}
   .mdock a[aria-current=true]{color:#fff}
+  @media(max-width:440px){.mdock a{padding:9px 8px;font-size:9.5px;letter-spacing:.04em}}
   body.lock .mdock{opacity:0;pointer-events:none;transform:translate3d(-50%,140%,0)}
   body:not(.page-shoes){padding-bottom:78px}
 }

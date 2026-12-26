@@ -8,8 +8,30 @@ import { playBagCollect } from './bagCollect.js';
 
 /* ---------- the bag ---------- */
 export var cart=[],dmode='bag';
+export function maxStockOf(it){
+  var av=it&&it.avail;
+  if(!av)return 9;
+  if(av.status==='out_of_stock')return 0;
+  var raw=(typeof av.quantity==='number')?av.quantity:(typeof av.stock==='number'?av.stock:null);
+  if(typeof raw==='number'&&isFinite(raw)&&raw>=0)return Math.min(9,Math.floor(raw));
+  return 9;
+}
+function stockLimitMsg(maxStock){
+  if(maxStock<=0)return 'Out of stock right now';
+  return 'Only '+maxStock+' left in stock — no more stock available';
+}
 /* the saved bag is read once the published products are loaded: only products that are still on sale stay in it */
-export function restoreCart(){try{cart=JSON.parse(localStorage.getItem('adsBag2')||'[]').filter(function(r){return ITEMS[r.id]&&ITEMS[r.id].cols[r.ci]&&ITEMS[r.id].buy})}catch(e){cart=[]}}
+export function restoreCart(){
+  try{
+    cart=JSON.parse(localStorage.getItem('adsBag2')||'[]').filter(function(r){
+      var it=ITEMS[r.id];
+      return it&&it.cols[r.ci]&&it.buy&&maxStockOf(it)>0;
+    }).map(function(r){
+      var maxStock=maxStockOf(ITEMS[r.id]);
+      return {id:r.id,ci:r.ci,size:r.size,q:Math.max(1,Math.min(maxStock,parseInt(r.q,10)||1))};
+    });
+  }catch(e){cart=[]}
+}
 export function saveCart(){try{localStorage.setItem('adsBag2',JSON.stringify(cart))}catch(e){}window.dispatchEvent(new CustomEvent('cart:updated',{detail:cart}))}
 export function addToCart(it,ci,size,qty,opts){
   if(!it.buy){
@@ -17,12 +39,20 @@ export function addToCart(it,ci,size,qty,opts){
     else toast(it.avail&&it.avail.status==='out_of_stock'?'Out of stock right now':'Ask in the shop or on WhatsApp for stock');
     return false;
   }
+  var maxStock=maxStockOf(it);
+  if(maxStock<=0){toast(stockLimitMsg(0));return false}
   var q=Math.max(1,Math.min(9,parseInt(qty,10)||1));
   var found=cart.find(function(r){return r.id===it.id&&r.ci===ci&&r.size===size});
-  var maxStock=(it.avail&&typeof it.avail.stock==='number'&&it.avail.stock>0)?Math.min(9,it.avail.stock):9;
   if(found){
-    found.q=Math.max(1,Math.min(maxStock,found.q+q));
+    if(found.q>=maxStock){toast(stockLimitMsg(maxStock));return false}
+    if(found.q+q>maxStock){
+      found.q=maxStock;
+      toast(stockLimitMsg(maxStock));
+    }else{
+      found.q=found.q+q;
+    }
   }else{
+    if(q>maxStock)toast(stockLimitMsg(maxStock));
     cart.push({id:it.id,ci:ci,size:size,q:Math.min(maxStock,q)});
   }
   saveCart();
@@ -93,7 +123,11 @@ $('dlist').addEventListener('click',function(e){
     return;
   }
   var i=+row.dataset.i,q=e.target.closest('[data-q]');
-  if(q){cart[i].q=Math.max(1,Math.min(9,cart[i].q+(+q.dataset.q)));saveCart();renderCart()}
+  if(q){
+    var d=+q.dataset.q,maxStock=maxStockOf(ITEMS[cart[i].id]);
+    if(d>0&&cart[i].q>=maxStock){toast(stockLimitMsg(maxStock));return}
+    cart[i].q=Math.max(1,Math.min(Math.max(1,maxStock),cart[i].q+d));saveCart();renderCart();
+  }
   else if(e.target.closest('[data-rm]')){cart.splice(i,1);saveCart();renderCart()}
 });
 }

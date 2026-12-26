@@ -3,7 +3,7 @@ import { $, reduce } from './core/utils.js';
 import { STORE } from '../data/store.js';
 
 /* ---------- scroll: progress, nav highlight, pill glide, reveals, /shoes page redirect ---------- */
-var navLinks=[],dockLinks=[],NAVT=null,tick=false,activeKey='hero';
+var navLinks=[],NAVT=null,tick=false,activeKey='hero';
 function isShoesPath(){return /^\/shoes\/?$/i.test(window.location.pathname||'')}
 function isShoesPage(){return document.body.classList.contains('page-shoes')}
 function movePill(track,pill,el){
@@ -19,15 +19,15 @@ function movePill(track,pill,el){
 function setActiveNav(key){
   activeKey=key||'hero';
   var dActive=null,mActive=null;
-  navLinks.forEach(function(n){
-    var on=n.a.dataset.go===activeKey;
-    n.a.setAttribute('aria-current',String(on));
-    if(on)dActive=n.a;
+  document.querySelectorAll('#navlinks a').forEach(function(a){
+    var on=a.dataset.go===activeKey&&!(a.closest('li')&&a.closest('li').hidden);
+    a.setAttribute('aria-current',String(on));
+    if(on)dActive=a;
   });
-  dockLinks.forEach(function(n){
-    var on=n.a.dataset.go===activeKey;
-    n.a.setAttribute('aria-current',String(on));
-    if(on)mActive=n.a;
+  document.querySelectorAll('#mdock-track a').forEach(function(a){
+    var on=a.dataset.go===activeKey&&!a.hidden;
+    a.setAttribute('aria-current',String(on));
+    if(on)mActive=a;
   });
   movePill($('navlinks'),$('nav-pill'),dActive);
   movePill($('mdock-track'),$('mdock-pill'),mActive);
@@ -113,8 +113,7 @@ export function syncNavSections(){
   if(heroShoes&&!heroShoes.classList.contains('brand'))heroShoes.hidden=!STORE.shoes.length;
   navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
     .filter(function(n){var ok=!!(n.el&&!n.el.hidden);(n.a.closest('li')||n.a).hidden=!ok;return ok});
-  dockLinks=Array.prototype.map.call(document.querySelectorAll('#mdock-track a'),function(a){return {a:a,el:$(a.dataset.go)}})
-    .filter(function(n){var ok=!!(n.el&&!n.el.hidden);n.a.hidden=!ok;return ok});
+  Array.prototype.forEach.call(document.querySelectorAll('#mdock-track a'),function(a){var el=$(a.dataset.go);a.hidden=!(el&&!el.hidden)});
   if(NAVT){NAVT.tops=null;NAVT.act=-2}
   if(isShoesPath()&&STORE.shoes.length){
     setPageMode(true,false);
@@ -132,8 +131,6 @@ function scrollToSection(id){
 }
 export function initNav(){
 navLinks=Array.prototype.map.call(document.querySelectorAll('#navlinks a'),function(a){return {a:a,el:$(a.dataset.go)}})
-  .filter(function(n){return !!(n.el&&!n.el.hidden)});
-dockLinks=Array.prototype.map.call(document.querySelectorAll('#mdock-track a'),function(a){return {a:a,el:$(a.dataset.go)}})
   .filter(function(n){return !!(n.el&&!n.el.hidden)});
 NAVT=window.__navT={tops:null,act:-2,logo:null};
 if(isShoesPath())document.body.classList.add('page-shoes','logo-in');
