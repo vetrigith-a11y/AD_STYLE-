@@ -1,0 +1,3 @@
+# Admin Dashboard — block all search engine and AI crawler indexing.
+User-agent: *
+Disallow: /

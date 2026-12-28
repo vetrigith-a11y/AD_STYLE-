@@ -55,8 +55,8 @@ function appendQuery(path, params) {
 function allowedOAuthOrigins() {
   return [...new Set([
     ...env.clientOrigins,
-    "https://www.adstyletrichy.com",
-    "https://adstyletrichy.com",
+    "https://www.adstyles.in",
+    "https://adstyles.in",
     "https://ad-style-client.vercel.app",
   ].map((u) => {
     try { return new URL(u).origin; } catch { return ""; }
@@ -89,9 +89,9 @@ function resolveGoogleRedirectUri(req) {
       // fall through to primary configured origin
     }
   }
-  const fallback = allow.includes("https://www.adstyletrichy.com")
-    ? "https://www.adstyletrichy.com"
-    : (env.clientOrigins[0] || "https://www.adstyletrichy.com");
+  const fallback = allow.includes("https://www.adstyles.in")
+    ? "https://www.adstyles.in"
+    : (env.clientOrigins[0] || "https://www.adstyles.in");
   return `${fallback}${GOOGLE_OAUTH_CALLBACK_PATH}`;
 }
 

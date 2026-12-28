@@ -78,7 +78,7 @@ test("google redirect start uses allowlisted Referer origin and sets HttpOnly La
       {
         redirect: "manual",
         headers: {
-          referer: "https://www.adstyletrichy.com/shirts",
+          referer: "https://www.adstyles.in/shirts",
           "x-forwarded-host": "ad-style-adminserver-production.up.railway.app",
           "x-forwarded-proto": "https",
         },
@@ -88,7 +88,7 @@ test("google redirect start uses allowlisted Referer origin and sets HttpOnly La
     const loc = new URL(res.headers.get("location"));
     assert.equal(loc.origin, "https://accounts.google.com");
     assert.equal(loc.searchParams.get("client_id"), env.googleClientId);
-    assert.equal(loc.searchParams.get("redirect_uri"), "https://www.adstyletrichy.com/api/public/customer/auth/google/callback");
+    assert.equal(loc.searchParams.get("redirect_uri"), "https://www.adstyles.in/api/public/customer/auth/google/callback");
     assert.ok(loc.searchParams.get("state")?.length >= 20);
     const setCookie = res.headers.get("set-cookie") || "";
     assert.match(setCookie, /ads_google_oauth_state=/);

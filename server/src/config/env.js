@@ -28,8 +28,8 @@ const parseTrustProxy = (value) => {
   return raw;
 };
 const defaultClientOrigins = [
-  "https://www.adstyletrichy.com",
-  "https://adstyletrichy.com",
+  "https://www.adstyles.in",
+  "https://adstyles.in",
   "https://ad-style-client.vercel.app",
 ];
 const defaultAdminClientOrigins = [
@@ -39,6 +39,8 @@ const defaultAdminClientOrigins = [
     "http://localhost:5174",
     "http://127.0.0.1:5174",
   ]),
+  "https://www.adstyletrichy.com",
+  "https://adstyletrichy.com",
   "https://ad-style-studio.vercel.app",
   "https://ad-style-rho.vercel.app",
 ];
