@@ -18,12 +18,12 @@ html = html
     '<meta name="description" content="Browse men\'s sneakers, street shoes, leather shoes &amp; derbies at AD STYLES, Tennur, Trichy. Try in 3D online or WhatsApp +91 89735 45849.">',
   )
   .replace(
-    '<link rel="canonical" href="https://www.adstyletrichy.com/">',
-    '<link rel="canonical" href="https://www.adstyletrichy.com/shoes">',
+    '<link rel="canonical" href="https://www.adstyles.in/">',
+    '<link rel="canonical" href="https://www.adstyles.in/shoes">',
   )
   .replace(
-    '<meta property="og:url" content="https://www.adstyletrichy.com/">',
-    '<meta property="og:url" content="https://www.adstyletrichy.com/shoes">',
+    '<meta property="og:url" content="https://www.adstyles.in/">',
+    '<meta property="og:url" content="https://www.adstyles.in/shoes">',
   )
   .replace(
     '<meta property="og:title" content="AD STYLES — Men\'s Dress Shop in Tennur, Trichy">',
@@ -36,4 +36,4 @@ html = html
 
 mkdirSync(shoesDir, { recursive: true });
 writeFileSync(shoesHtmlPath, html, "utf8");
-console.log("Generated dist/shoes/index.html with canonical https://www.adstyletrichy.com/shoes");
+console.log("Generated dist/shoes/index.html with canonical https://www.adstyles.in/shoes");

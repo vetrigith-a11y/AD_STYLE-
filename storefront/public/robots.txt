@@ -1,4 +1,4 @@
-# AD STYLES — https://www.adstyletrichy.com/
+# AD STYLES — https://www.adstyles.in/
 # Allow search engines and AI search crawlers to index public storefront pages.
 
 User-agent: *
@@ -29,4 +29,4 @@ User-agent: Google-Extended
 Allow: /
 Disallow: /api/
 
-Sitemap: https://www.adstyletrichy.com/sitemap.xml
+Sitemap: https://www.adstyles.in/sitemap.xml
