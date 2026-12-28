@@ -22,6 +22,7 @@ export default function App() {
   return (
     <>
       <LogoDefs />
+      <a className="sr-only" href="#sec-shirts">Skip to content</a>
       <ScrollProgress />
       <Navbar />
       <Homepage />
