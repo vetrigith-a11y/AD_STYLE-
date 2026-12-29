@@ -113,7 +113,7 @@
   .st-stage{height:min(72vh,600px)}
   .st-panel{display:flex;flex-direction:column;border-left:0;border-top:1px solid var(--line-d)}
   .st-tabs{order:-1;flex-direction:row;overflow-x:auto;border-left:0;border-bottom:1px solid var(--line-d);scrollbar-width:none}
-  .st-tab{flex:1 0 auto;max-height:none;padding:12px 10px;border-bottom:0;border-right:1px solid var(--line-d);grid-auto-flow:column;align-items:center;gap:5px;font-size:9.5px;letter-spacing:.05em}
+  .st-tab{flex:1 0 auto;max-height:none;padding:11px 6px;border-bottom:0;border-right:1px solid var(--line-d);grid-auto-flow:column;align-items:center;gap:3px;font-size:9px;letter-spacing:.03em;white-space:nowrap}
   .st-tab::before{left:18%;right:18%;top:0;bottom:auto;width:auto;height:3px;border-radius:0 0 3px 3px;transform:scaleX(0)}
   .st-tab[aria-selected=true]::before{transform:none}
   .st-main{overflow:visible}

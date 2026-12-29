@@ -10,7 +10,7 @@
 .dark .fchip[aria-pressed=true]{background:var(--paper);color:var(--ink);border-color:var(--paper)}
 .tools .count{margin:0 auto 0 0}
 .tright{display:flex;align-items:center;gap:14px;font:500 11px var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
-.sel{appearance:none;-webkit-appearance:none;-moz-appearance:none;background:transparent;color:inherit;border:1px solid var(--line);border-radius:999px;padding:9px 34px 9px 15px;font:500 11px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 17px) 52%,calc(100% - 12px) 52%;background-size:5px 5px;background-repeat:no-repeat;color-scheme:light}
+.sel{appearance:none;-webkit-appearance:none;-moz-appearance:none;background-color:transparent;color:inherit;border:1px solid var(--line);border-radius:999px;padding:9px 32px 9px 15px;font:500 11px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23777774' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-position:right 13px center;background-size:10px 6px;background-repeat:no-repeat;color-scheme:light}
 .sel::-ms-expand{display:none}
 .dark .sel{color-scheme:dark}
 .sel option{color:#0a0a0b;background:#f4f4f1}
