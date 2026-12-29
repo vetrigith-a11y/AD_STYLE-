@@ -231,9 +231,11 @@ router.patch("/:id/status", can("orders:write"), validate(z.object({
   if (commerceSqlEnabled()) {
     const order = await customerCommerceSql.updateAdminOrderStatus(req.params.id, req.body, req.user.name);
     if (!order) throw notFound("Order");
+    clearDashboardCache();
     return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
   }
   const order = await updateOrderStatus(req.params.id, req.body, { by: req.user.name });
+  clearDashboardCache();
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));
 
@@ -245,6 +247,7 @@ router.patch("/:id/payment", can("orders:write"), validate(z.object({
   if (commerceSqlEnabled()) {
     const order = await customerCommerceSql.updateAdminOrderPayment(req.params.id, req.body, req.user.name);
     if (!order) throw notFound("Order");
+    clearDashboardCache();
     return res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
   }
   const order = await Order.findById(req.params.id);
@@ -256,6 +259,7 @@ router.patch("/:id/payment", can("orders:write"), validate(z.object({
   if (req.body.status === "paid" && !order.payment.paidAt) order.payment.paidAt = new Date();
   order.statusHistory.push({ status: order.status, note: `Payment ${previous} → ${req.body.status}.`, by: req.user.name });
   await order.save();
+  clearDashboardCache();
   res.json({ order, nextStatuses: STATUS_FLOW[order.status] });
 }));
 

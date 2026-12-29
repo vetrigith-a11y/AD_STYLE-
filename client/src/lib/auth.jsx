@@ -29,6 +29,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     await api.post("/auth/logout").catch(() => {});
+    api.clearCache();
     setSession({ status: "signed-out", user: null, permissions: [] });
   }, []);
 

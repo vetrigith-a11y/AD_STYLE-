@@ -1,26 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api } from "./api.js";
+import { api, peekApiCache } from "./api.js";
 
 /**
  * Fetches `path` with `params` and refetches when either changes.
- * Keeps previous data while reloading so tables don't flash.
+ * Hydrates instantly from the in-memory SWR cache on tab switches while keeping data fresh.
  */
 export function useApi(path, params, { refreshMs = 0 } = {}) {
-  const [state, setState] = useState({ data: null, error: null, loading: Boolean(path), updatedAt: null });
+  const [state, setState] = useState(() => {
+    const cached = path ? peekApiCache(path, params) : null;
+    if (cached) return { data: cached.data, error: null, loading: false, updatedAt: new Date(cached.at) };
+    return { data: null, error: null, loading: Boolean(path), updatedAt: null };
+  });
   const key = path ? `${path}?${JSON.stringify(params || {})}` : null;
   const latest = useRef(0);
 
-  const load = useCallback(async ({ silent = false } = {}) => {
+  const load = useCallback(async ({ silent = false, force = false } = {}) => {
     if (!key) return;
     const id = ++latest.current;
-    if (!silent) setState((current) => ({ ...current, loading: true, error: null }));
+    const cached = !force ? peekApiCache(path, params) : null;
+    if (cached && !silent) {
+      setState({ data: cached.data, error: null, loading: false, updatedAt: new Date(cached.at) });
+      if (cached.fresh) return;
+    } else if (!silent) {
+      setState((current) => ({ ...current, loading: true, error: null }));
+    }
     try {
-      const data = await api.get(path, params);
+      const data = await api.get(path, params, force ? { force: true } : undefined);
       if (id === latest.current) setState({ data, error: null, loading: false, updatedAt: new Date() });
     } catch (error) {
       // A failed background refresh keeps the last good data on screen.
-      if (id === latest.current) setState((current) => (silent && current.data ? { ...current, loading: false } : { ...current, error, loading: false }));
+      if (id === latest.current) setState((current) => ((silent || cached) && current.data ? { ...current, loading: false } : { ...current, error, loading: false }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -32,14 +42,14 @@ export function useApi(path, params, { refreshMs = 0 } = {}) {
   // Auto-refresh in the background while the tab is visible; refresh at once when it becomes visible again.
   useEffect(() => {
     if (!refreshMs || !key) return undefined;
-    const tick = () => { if (document.visibilityState === "visible") load({ silent: true }); };
+    const tick = () => { if (document.visibilityState === "visible") load({ silent: true, force: true }); };
     const timer = setInterval(tick, refreshMs);
     document.addEventListener("visibilitychange", tick);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, [refreshMs, key, load]);
 
   const setData = useCallback((updater) => setState((current) => ({ ...current, data: typeof updater === "function" ? updater(current.data) : updater })), []);
-  const reload = useCallback(() => load(), [load]);
+  const reload = useCallback(() => load({ force: true }), [load]);
   return { ...state, reload, setData };
 }
 

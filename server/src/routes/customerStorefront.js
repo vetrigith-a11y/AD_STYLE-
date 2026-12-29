@@ -801,6 +801,22 @@ router.post("/payments/cancel", requireCustomer, customerRateLimit(20), (_req, r
   return res.status(404).json({ error: "Payment order was not found." });
 }));
 
+function isAuthoritativePaymentMatch(payment, { expectedOrderId, expectedTotal, expectedCurrency }) {
+  if (!payment || typeof payment !== "object") return { ok: false, code: "missing_payment_entity" };
+  const expectedPaise = toPaise(expectedTotal);
+  const currency = String(expectedCurrency || "INR").toUpperCase();
+  if (expectedOrderId && payment.order_id && payment.order_id !== expectedOrderId) {
+    return { ok: false, code: "order_id_mismatch" };
+  }
+  if (payment.amount !== undefined && payment.amount !== null && Number(payment.amount) !== expectedPaise) {
+    return { ok: false, code: "amount_mismatch" };
+  }
+  if (payment.currency && String(payment.currency).toUpperCase() !== currency) {
+    return { ok: false, code: "currency_mismatch" };
+  }
+  return { ok: true };
+}
+
 router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler(async (req, res) => {
   if (!sqlCommerceEnabled && !canUseCloudFallback()) return sqlCommerceUnavailable(res, "COMMERCE_SQL_DISABLED", "SQL commerce is disabled.");
   const signature = req.get("x-razorpay-signature") || "";
@@ -857,6 +873,15 @@ router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler
           let authoritativePayment = paymentEntity;
           if (!authoritativePayment && providerPaymentId) {
             authoritativePayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
+          }
+          const match = isAuthoritativePaymentMatch(authoritativePayment, {
+            expectedOrderId: cloudOrder.payment?.providerOrderId || providerOrderId,
+            expectedTotal: cloudOrder.total,
+            expectedCurrency: cloudOrder.currency || "INR",
+          });
+          if (!match.ok) {
+            await cloudCheckoutService.finishWebhook({ eventId, state: "rejected", failureCode: match.code });
+            return res.status(409).json({ error: "Payment details did not match the order." });
           }
           const details = extractSafePaymentDetails(authoritativePayment);
           await cloudCheckoutService.applyPaymentResult({
@@ -931,6 +956,21 @@ router.post("/payments/webhook", customerRateLimit(120, 60 * 1000), asyncHandler
       let authoritativePayment = paymentEntity;
       if (!authoritativePayment && providerPaymentId) {
         authoritativePayment = await fetchRazorpayPayment({ paymentId: providerPaymentId });
+      }
+      const match = isAuthoritativePaymentMatch(authoritativePayment, {
+        expectedOrderId: attempt.providerOrderId || providerOrderId,
+        expectedTotal: attempt.total,
+        expectedCurrency: attempt.currency || "INR",
+      });
+      if (!match.ok) {
+        await customerCommerceSql.finishPaymentWebhook({
+          provider: "razorpay",
+          eventId,
+          payloadSha256,
+          state: "rejected",
+          failureCode: match.code,
+        });
+        return res.status(409).json({ error: "Payment details did not match the order." });
       }
       const details = extractSafePaymentDetails(authoritativePayment);
       await customerCommerceSql.applyProviderPaymentResult({

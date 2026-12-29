@@ -72,34 +72,37 @@ function pctChange(current, previous) {
 
 router.get("/summary", asyncHandler(async (_req, res) => {
   if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
-  const now = new Date();
-  const currentFrom = new Date(now.getTime() - 30 * DAY);
-  const previousFrom = new Date(now.getTime() - 60 * DAY);
-  let sqlSummary = null;
-  if (commerceSqlEnabled()) {
-    try {
-      sqlSummary = await customerCommerceSql.dashboardSummary({ currentFrom, previousFrom, now });
-    } catch (error) {
-      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+  const payload = await cachedDashboard("summary", 15_000, 60_000, async () => {
+    const now = new Date();
+    const currentFrom = new Date(now.getTime() - 30 * DAY);
+    const previousFrom = new Date(now.getTime() - 60 * DAY);
+    let sqlSummary = null;
+    if (commerceSqlEnabled()) {
+      try {
+        sqlSummary = await customerCommerceSql.dashboardSummary({ currentFrom, previousFrom, now });
+      } catch (error) {
+        if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+      }
     }
-  }
-  const summary = offlineCloudCheckoutEnabled()
-    ? mergeCloudIntoDashboardSummary({
-      sqlSummary,
-      unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from: previousFrom, to: now, includeCancelled: false }),
-      currentFrom,
-      previousFrom,
-      now,
-    })
-    : sqlSummary;
-  res.json({
-    periodDays: 30,
-    ...summary,
-    changes: {
-      revenue: pctChange(summary.orders.currentRevenue, summary.orders.previousRevenue),
-      orders: pctChange(summary.orders.currentOrders, summary.orders.previousOrders),
-    },
+    const summary = offlineCloudCheckoutEnabled()
+      ? mergeCloudIntoDashboardSummary({
+        sqlSummary,
+        unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from: previousFrom, to: now, includeCancelled: false }),
+        currentFrom,
+        previousFrom,
+        now,
+      })
+      : sqlSummary;
+    return {
+      periodDays: 30,
+      ...summary,
+      changes: {
+        revenue: pctChange(summary.orders.currentRevenue, summary.orders.previousRevenue),
+        orders: pctChange(summary.orders.currentOrders, summary.orders.previousOrders),
+      },
+    };
   });
+  res.json(payload);
 }));
 
 const RANGES = {
@@ -244,9 +247,11 @@ router.get("/sales", validate(z.object({
   if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
   const { range } = req.q;
   const todayKey = iso(localToday());
+  const { openingDate, openingDateSource } = resolveOpeningDate();
+  const cacheKey = `sales:${range}:${todayKey}:${openingDate}`;
+  const payload = await cachedDashboard(cacheKey, 20_000, 90_000, async () => {
 
   if (range === "monthly") {
-    const { openingDate, openingDateSource } = resolveOpeningDate();
     const bounds = await offlineDateBounds().catch((error) => {
       if (!isSigmaUnavailable(error)) throw error;
       return null;
@@ -258,7 +263,7 @@ router.get("/sales", validate(z.object({
     const periods = monthlyBusinessPeriods({ openingDate, latestDate, todayKey });
     if (!periods.length) {
       const offlineAvailable = bounds !== null;
-      return res.json({
+      return {
         range,
         timeZone: TIMEZONE,
         offlineAvailable,
@@ -278,7 +283,7 @@ router.get("/sales", validate(z.object({
           totalRevenue: 0,
           totalOrders: 0,
         },
-      });
+      };
     }
     const since = periods[0].from;
     const until = periods[periods.length - 1].nextStart;
@@ -336,7 +341,7 @@ router.get("/sales", validate(z.object({
     const offlineRevenueTotal = offlineAvailable ? round2(sum("offlineRevenue")) : null;
     const offlineGrossTotal = offlineAvailable ? round2(sum("offlineGross")) : null;
     const offlineOrdersTotal = offlineAvailable ? sum("offlineOrders") : null;
-    return res.json({
+    return {
       range,
       timeZone: TIMEZONE,
       offlineAvailable,
@@ -358,7 +363,7 @@ router.get("/sales", validate(z.object({
         totalGross: offlineAvailable ? round2(onlineRevenueTotal + offlineGrossTotal) : onlineRevenueTotal,
         totalOrders: offlineAvailable ? onlineOrdersTotal + offlineOrdersTotal : onlineOrdersTotal,
       },
-    });
+    };
   }
 
   const list = buckets(range);
@@ -413,7 +418,7 @@ router.get("/sales", validate(z.object({
   const onlineOrdersTotal = sum("orders");
   const offlineRevenueTotal = offlineAvailable ? round2(sum("offlineRevenue")) : null;
   const offlineOrdersTotal = offlineAvailable ? sum("offlineOrders") : null;
-  res.json({
+  return {
     range,
     timeZone: TIMEZONE,
     offlineAvailable,
@@ -427,7 +432,9 @@ router.get("/sales", validate(z.object({
       totalRevenue: offlineAvailable ? round2(onlineRevenueTotal + offlineRevenueTotal) : onlineRevenueTotal,
       totalOrders: offlineAvailable ? onlineOrdersTotal + offlineOrdersTotal : onlineOrdersTotal,
     },
+  };
   });
+  res.json(payload);
 }));
 
 const periodQuery = z.object({
@@ -441,66 +448,75 @@ const periodStart = (period) => {
 
 router.get("/top-products", validate(periodQuery, "query"), asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
-  const result = await customerCommerceSql.topProducts({ from: periodStart(req.q.period), limit: req.q.limit });
-  res.json({ products: result.map((row) => ({
-    _id: row.id,
-    name: row.name,
-    image: row.image,
-    category: row.category,
-    price: row.price,
-    unitsSold: row.unitsSold,
-    revenue: row.revenue,
-    stock: row.stock,
-    deleted: row.deleted,
-  })) });
+  const payload = await cachedDashboard(`top-products:${req.q.period}:${req.q.limit}`, 30_000, 120_000, async () => {
+    const result = await customerCommerceSql.topProducts({ from: periodStart(req.q.period), limit: req.q.limit });
+    return { products: result.map((row) => ({
+      _id: row.id,
+      name: row.name,
+      image: row.image,
+      category: row.category,
+      price: row.price,
+      unitsSold: row.unitsSold,
+      revenue: row.revenue,
+      stock: row.stock,
+      deleted: row.deleted,
+    })) };
+  });
+  res.json(payload);
 }));
 
 router.get("/categories", validate(periodQuery, "query"), asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
-  res.json({ categories: await customerCommerceSql.categoryPerformance({ from: periodStart(req.q.period) }) });
+  const payload = await cachedDashboard(`categories:${req.q.period}`, 30_000, 120_000, async () => ({
+    categories: await customerCommerceSql.categoryPerformance({ from: periodStart(req.q.period) }),
+  }));
+  res.json(payload);
 }));
 
 router.get("/breakdown", validate(periodQuery, "query"), asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
-  const from = periodStart(req.q.period);
-  let sqlSummary = null;
-  if (commerceSqlEnabled()) {
-    try {
-      sqlSummary = await customerCommerceSql.paymentBreakdown({ from });
-    } catch (error) {
-      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+  const payload = await cachedDashboard(`breakdown:${req.q.period}`, 30_000, 120_000, async () => {
+    const from = periodStart(req.q.period);
+    let sqlSummary = null;
+    if (commerceSqlEnabled()) {
+      try {
+        sqlSummary = await customerCommerceSql.paymentBreakdown({ from });
+      } catch (error) {
+        if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+      }
     }
-  }
-  const summary = offlineCloudCheckoutEnabled()
-    ? await mergeCloudIntoPaymentBreakdown({
-      sqlSummary,
-      unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from, includeCancelled: true }),
-    })
-    : sqlSummary;
-  const totals = summary.totals;
-  const orders = Number(totals.Orders || 0);
-  res.json({
-    totals: {
-      gross: Number(totals.Gross || 0),
-      discounts: Number(totals.Discounts || 0),
-      shipping: Number(totals.Shipping || 0),
-      net: Number(totals.Net || 0),
-      paid: Number(totals.Paid || 0),
-      outstanding: Number(totals.Outstanding || 0),
-      orders,
-      refunded: summary.refunded,
-      averageOrderValue: orders ? Number(totals.Net || 0) / orders : 0,
-    },
-    paymentMethods: summary.methods.map((row) => ({
-      method: row.Method,
-      revenue: Number(row.Revenue || 0),
-      orders: Number(row.Orders || 0),
-    })),
-    statuses: Object.fromEntries(summary.statuses.map((row) => [row.Status, {
-      count: Number(row.Count || 0),
-      value: Number(row.Value || 0),
-    }])),
+    const summary = offlineCloudCheckoutEnabled()
+      ? await mergeCloudIntoPaymentBreakdown({
+        sqlSummary,
+        unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from, includeCancelled: true }),
+      })
+      : sqlSummary;
+    const totals = summary.totals;
+    const orders = Number(totals.Orders || 0);
+    return {
+      totals: {
+        gross: Number(totals.Gross || 0),
+        discounts: Number(totals.Discounts || 0),
+        shipping: Number(totals.Shipping || 0),
+        net: Number(totals.Net || 0),
+        paid: Number(totals.Paid || 0),
+        outstanding: Number(totals.Outstanding || 0),
+        orders,
+        refunded: summary.refunded,
+        averageOrderValue: orders ? Number(totals.Net || 0) / orders : 0,
+      },
+      paymentMethods: summary.methods.map((row) => ({
+        method: row.Method,
+        revenue: Number(row.Revenue || 0),
+        orders: Number(row.Orders || 0),
+      })),
+      statuses: Object.fromEntries(summary.statuses.map((row) => [row.Status, {
+        count: Number(row.Count || 0),
+        value: Number(row.Value || 0),
+      }])),
+    };
   });
+  res.json(payload);
 }));
 
 export function emptyOfflineBreakdownMonth() {
@@ -644,8 +660,11 @@ router.get("/monthly-breakdown", asyncHandler(async (_req, res) => {
 router.get("/low-stock", asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
   const limit = Math.min(Number(req.query.limit) || 6, 30);
-  const result = await customerCommerceSql.listInventory({ stock: "attention", sort: "stock-asc", page: 1, limit });
-  res.json({ items: result.items });
+  const payload = await cachedDashboard(`low-stock:${limit}`, 15_000, 60_000, async () => {
+    const result = await customerCommerceSql.listInventory({ stock: "attention", sort: "stock-asc", page: 1, limit });
+    return { items: result.items };
+  });
+  res.json(payload);
 }));
 
 router.get("/overview", asyncHandler(async (_req, res) => {
