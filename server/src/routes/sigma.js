@@ -337,6 +337,35 @@ router.get("/sales/top-products", validate(salesRangeQuery.extend({
   });
 }));
 
+/* ---------- read-only Sigma offline shop bills list & itemized detail (ZERO PII) ---------- */
+const billsQuery = z.object({
+  search: z.string().max(40).optional().default(""),
+  from: ymd.optional(),
+  to: ymd.optional(),
+  sort: z.enum(["newest", "oldest", "amount-desc", "amount-asc"]).default("newest"),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+}).passthrough();
+
+router.get("/bills", validate(billsQuery, "query"), sigmaRoute(async (req, res) => {
+  const { search, from, to, sort, page, limit } = req.q;
+  if (from && to && from > to) throw badRequest("The start date must be on or before the end date.");
+  res.json(await offlineSales.offlineListBills({ search, from, to, sort, page, limit }));
+}));
+
+router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
+  const billNo = req.params.billNo;
+  if (!billNo || billNo !== billNo.trim() || billNo.length > 40) throw notFound("Offline bill");
+  const bill = await offlineSales.offlineBillDetail(billNo);
+  if (!bill) throw notFound("Offline bill");
+  res.json({ bill });
+}));
+
+/* Manual bill-to-customer linking stays disabled until sql/migrations/006-offline-bill-links.sql is approved & applied (never writes to Sigma). */
+router.post("/bills/:billNo/link", can("customers:write"), (_req, res) => res.status(503).json({
+  error: "Offline bill customer linking requires the approved dbo.OfflineBillCustomerLinks migration in AD_STYLE_COMMERCE (Sigma remains read-only).",
+}));
+
 /* ---------- product mapping is a SQL business-data workflow ---------- */
 router.get("/mapping", businessDataUnavailable);
 router.put("/mapping/:productId", can("catalog:write"), businessDataUnavailable);

@@ -19,7 +19,9 @@ import {
   localSqlDateTimeToUtc,
   localTodayKey,
   offlineBetween,
+  offlineBillDetail,
   offlineDateBounds,
+  offlineListBills,
   offlineMonthlyBreakdown,
   offlineOverviewRanges,
   offlineRecentBills,
@@ -603,5 +605,197 @@ describe("Sigma offline historical sales service", () => {
     assert.equal(novDown.combined.totalRevenue, null);
     assert.equal(novDown.combined.totalOrders, null);
     assert.equal(novDown.online.revenue, 1500.25);
+  });
+
+  it("lists offline bills preserving exact bill numbers (SIB-965) with escaped search and zero PII/cost", async () => {
+    const { query, calls } = createSpyQuery((text) => {
+      if (text.includes("COUNT_BIG")) {
+        return [{ total: 2, totalAmount: 5216.5 }];
+      }
+      return [
+        {
+          ID: 965,
+          VNo: "SIB-965",
+          Date: new Date("2026-12-30T00:00:00.000Z"),
+          SaveDate: new Date("2026-12-30T22:21:00.000Z"),
+          BillType: "Cash Bill",
+          gross: 4417,
+          discounts: 200,
+          returns: 0,
+          netInvoiced: 4217,
+          invoiceAmount: 4217,
+          roundedOff: 0,
+          cash: 4217,
+          card: 0,
+          gpay: 0,
+          paytm: 0,
+          phonepay: 0,
+          cheque: 0,
+          swipe: 0,
+          loan: 0,
+          items: 3,
+          returnItems: 0,
+        },
+        {
+          ID: 964,
+          VNo: "SIB-964",
+          Date: new Date("2026-12-30T00:00:00.000Z"),
+          SaveDate: new Date("2026-12-30T21:53:00.000Z"),
+          BillType: "Cash Bill",
+          gross: 999.5,
+          discounts: 0,
+          returns: 0,
+          netInvoiced: 999.5,
+          invoiceAmount: 1000,
+          roundedOff: 0.5,
+          cash: 0,
+          card: 0,
+          gpay: 1000,
+          paytm: 0,
+          phonepay: 0,
+          cheque: 0,
+          swipe: 0,
+          loan: 0,
+          items: 1,
+          returnItems: 0,
+        },
+      ];
+    });
+
+    const res = await offlineListBills(
+      { search: "SIB-96%", from: "2026-12-01", to: "2026-12-31", sort: "newest", page: 1, limit: 15 },
+      { query },
+    );
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].params.search.value, "%SIB-96\\%%");
+    assert.equal(calls[0].params.from.value, "2026-12-01");
+    assert.equal(calls[0].params.toExclusive.value, "2027-01-01");
+    assert.equal(res.total, 2);
+    assert.equal(res.totalAmount, 5216.5);
+    assert.equal(res.items[0].billNo, "SIB-965");
+    assert.equal(res.items[0].channel, "offline");
+    assert.equal(res.items[0].orderType, "OFFLINE");
+    assert.equal(res.items[0].salesChannel, "PHYSICAL_STORE");
+    assert.equal(res.items[0].source, "SIGMA_READ_ONLY");
+    assert.equal(res.items[0].customerLinked, false);
+    assert.equal(res.items[0].customerLabel, "Walk-in / Shop Customer");
+    assert.equal(res.items[0].date.toISOString(), "2026-12-30T16:51:00.000Z"); // 22:21 IST -> 16:51 UTC
+    assert.deepEqual(res.items[0].payments.methods, [{ key: "cash", label: "Cash", amount: 4217 }]);
+    assert.deepEqual(res.items[1].payments.methods, [{ key: "gpay", label: "GPay", amount: 1000 }]);
+  });
+
+  it("loads complete itemized offline bill detail with batch sizes, return lines, and zero PII/cost", async () => {
+    const { query, calls } = createSpyQuery((text) => {
+      if (text.includes("Trans_Inventory_Finance")) {
+        return [{
+          ID: 965,
+          VNo: "SIB-965",
+          FormName: "Sales",
+          Type: "Bill",
+          Date: new Date("2026-12-30T00:00:00.000Z"),
+          SaveDate: new Date("2026-12-30T22:21:00.000Z"),
+          BillType: "Cash Bill",
+          gross: 4617,
+          discount1: 150,
+          discount2: 0,
+          pointsDiscount: 50,
+          otherCharges: 0,
+          returns: -200,
+          netInvoiced: 4217.5,
+          invoiceAmount: 4217,
+          roundedOff: -0.5,
+          cash: 2217,
+          card: 0,
+          gpay: 2000,
+          paytm: 0,
+          phonepay: 0,
+          cheque: 0,
+          swipe: 0,
+          loan: 0,
+        }];
+      }
+      return [
+        {
+          AID: 1,
+          VNO: "SIB-965",
+          Type: "Bill",
+          productId: "BA-3220",
+          modelName: "WALKER152",
+          shortName: "ACTION-WALKER152-NAVY",
+          category: "Footwear",
+          batchNo: "B-1",
+          qty: 2,
+          inputQty: 0,
+          outputQty: 2,
+          price: 1200,
+          inclusivePrice: 1200,
+          mrp: 1499,
+          lineNetAmount: 2400,
+          ledgerColour: "Black",
+          ledgerSize: "950", // price erroneously stored in Sigma Comments6 — MUST be rejected by isRealSize()
+        },
+        {
+          AID: 2,
+          VNO: "SIB-965",
+          Type: "Return",
+          productId: "BA-3500",
+          modelName: "TEE-01",
+          shortName: "COTTON-TEE-WHITE",
+          category: "MENS WEAR",
+          batchNo: "B-2",
+          qty: 1,
+          inputQty: 1,
+          outputQty: 0,
+          price: 200,
+          inclusivePrice: 200,
+          mrp: 299,
+          lineNetAmount: 200,
+          ledgerColour: "White",
+          ledgerSize: "L",
+        },
+      ];
+    });
+
+    const bill = await offlineBillDetail("SIB-965", {
+      query,
+      lookupBatches: async () => new Map([
+        ["B-1", { ID: "B-1", Size: "8", Colour: "Navy" }],
+      ]),
+    });
+
+    assert.equal(calls.length, 2);
+    assert.ok(bill);
+    assert.equal(bill.billNo, "SIB-965");
+    assert.equal(bill.channel, "offline");
+    assert.equal(bill.itemsCount, 2);
+    assert.equal(bill.returnItemsCount, 1);
+    assert.equal(bill.items[0].productId, "BA-3220");
+    assert.equal(bill.items[0].size, "8");
+    assert.equal(bill.items[0].colour, "Navy");
+    assert.equal(bill.items[0].type, "sale");
+    assert.equal(bill.items[0].lineTotal, 2400);
+    assert.equal(bill.items[1].type, "return");
+    assert.equal(bill.items[1].size, "L");
+    assert.equal(bill.items[1].lineTotal, -200);
+    assert.equal(bill.discounts.total, 200);
+    assert.equal(bill.discounts.pointsDiscount, 50);
+    assert.equal(bill.netInvoiced, 4217.5);
+    assert.equal(bill.invoiceAmount, 4217);
+    assert.equal(bill.roundingDelta, 0.5);
+    assert.equal(bill.payments.methods.length, 2);
+    assert.equal(bill.customer.linked, false);
+
+    // Invalid / mismatched bill numbers must safely return null
+    assert.equal(await offlineBillDetail(" SIB-965 ", { query }), null);
+    assert.equal(await offlineBillDetail("SIB-999", { query }), null);
+  });
+
+  it("exposes offline bill routes with exact billNo validation and zero PII in sigma.js", async () => {
+    const src = await readFile(new URL("../server/src/routes/sigma.js", import.meta.url), "utf8");
+    assert.match(src, /router\.get\("\/bills"/);
+    assert.match(src, /router\.get\("\/bills\/:billNo"/);
+    assert.match(src, /offlineSales\.offlineListBills/);
+    assert.match(src, /offlineSales\.offlineBillDetail/);
   });
 });

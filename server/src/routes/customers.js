@@ -4,10 +4,28 @@ import { z } from "zod";
 import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import Customer from "../models/Customer.js";
+import Order from "../models/Order.js";
+import { isCommerceSqlUnavailable, offlineCloudCheckoutEnabled } from "../config/customerCommerce.js";
 import { asyncHandler, conflict, escapeRegex, HttpError, notFound, pagination, pageResult, parseDate } from "../utils/http.js";
 import { addressInput } from "./orders.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { fetchCloudFallbackOrderDocs } from "../services/onlineOrdersAggregator.js";
+import {
+  buildCustomer360,
+  buildCustomerPhoneOwnershipMap,
+  combineCustomerListRow,
+  filterUniquelyOwnedPhones,
+  mergeCustomerOnlineOrders,
+} from "../services/customer360Service.js";
+import { sigmaCustomer360Enabled } from "../config/sigmaCustomerSql.js";
+import {
+  findUnambiguousPhonesByBillSearch,
+  getSigmaCustomerDirectorySummary,
+  loadSigmaCustomerIndex,
+  summarizeUnambiguousBillsForPhones,
+} from "../services/sigmaCustomerDirectory.js";
+import { normalizeIndianPhone } from "../utils/phone.js";
 
 const router = Router();
 
@@ -52,6 +70,133 @@ function customerIdentity(customer) {
   };
 }
 
+/**
+ * Builds a normalized-phone -> Set<customerId> map across ALL MongoDB Customer accounts
+ * (profile phone + cloud-fallback checkout phones when enabled) for the given candidate phones.
+ * Ensures a phone shared across >= 2 Customer accounts is never auto-linked to either account.
+ */
+async function collectPhoneOwnershipMap(candidatePhones = []) {
+  const normalized = [...new Set(candidatePhones.map(normalizeIndianPhone).filter(Boolean))];
+  if (!normalized.length || mongoose.connection.readyState !== 1) return new Map();
+
+  const phoneRegexes = normalized.map((p) => new RegExp(p.split("").join("\\D*")));
+  const records = [];
+
+  const matchedCustomers = await Customer.find(
+    { phone: { $in: phoneRegexes } },
+    { _id: 1, phone: 1 },
+  ).lean();
+  for (const c of matchedCustomers) {
+    records.push({ _id: c._id, phone: c.phone || "", orderPhones: [] });
+  }
+
+  if (offlineCloudCheckoutEnabled()) {
+    const cloudOrders = await Order.find(
+      {
+        source: "CLOUD_FALLBACK",
+        $or: [
+          { "customerSnapshot.phone": { $in: phoneRegexes } },
+          { "shippingAddress.phone": { $in: phoneRegexes } },
+        ],
+      },
+      { customer: 1, "customerSnapshot.phone": 1, "shippingAddress.phone": 1 },
+    ).lean();
+    for (const o of cloudOrders) {
+      const cid = String(o.customer || "").trim().toLowerCase();
+      if (!mongoose.isValidObjectId(cid)) continue;
+      records.push({
+        _id: cid,
+        phone: "",
+        orderPhones: [o.customerSnapshot?.phone, o.shippingAddress?.phone].filter(Boolean),
+      });
+    }
+  }
+
+  return buildCustomerPhoneOwnershipMap(records);
+}
+
+/**
+ * Finds customer IDs matching a search term across order numbers (ADS-*),
+ * checkout phones (CustomerPhone / shippingAddress.phone), offline cloud orders,
+ * and (when SIGMA_CUSTOMER_360_ENABLED=YES) unambiguous Sigma offline bill numbers (SIB-*).
+ * Never exposes PII on unauthenticated endpoints (admin route behind requireAuth).
+ */
+async function findCustomerIdsMatchingOrders(search) {
+  const ids = new Set();
+  const trimmed = String(search || "").trim();
+  if (!trimmed) return [];
+
+  if (commerceSqlEnabled()) {
+    try {
+      const sqlResult = await customerCommerceSql.listAdminOrders({ search: trimmed, page: 1, limit: 50 });
+      for (const order of sqlResult.items || []) {
+        const cid = String(order.customer || "").trim().toLowerCase();
+        if (mongoose.isValidObjectId(cid)) ids.add(cid);
+      }
+    } catch (error) {
+      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+    }
+  }
+
+  if (offlineCloudCheckoutEnabled() && mongoose.connection.readyState === 1) {
+    const regex = new RegExp(escapeRegex(trimmed), "i");
+    const normPhone = normalizeIndianPhone(trimmed);
+    const or = [
+      { orderNumber: regex },
+      { "customerSnapshot.name": regex },
+      { "customerSnapshot.email": regex },
+      { "customerSnapshot.phone": regex },
+      { "shippingAddress.phone": regex },
+    ];
+    if (normPhone) {
+      const phoneRegex = new RegExp(normPhone.split("").join("\\D*"));
+      or.push({ "customerSnapshot.phone": phoneRegex }, { "shippingAddress.phone": phoneRegex });
+    }
+    const cloudMatches = await Order.find({ source: "CLOUD_FALLBACK", $or: or }, { customer: 1 }).limit(100).lean();
+    for (const row of cloudMatches) {
+      const cid = String(row.customer || "").trim().toLowerCase();
+      if (mongoose.isValidObjectId(cid)) ids.add(cid);
+    }
+  }
+
+  if (sigmaCustomer360Enabled()) {
+    try {
+      const sigmaPhones = await findUnambiguousPhonesByBillSearch(trimmed);
+      if (sigmaPhones.length) {
+        const ownership = await collectPhoneOwnershipMap(sigmaPhones);
+        for (const phone of sigmaPhones) {
+          const owners = ownership.get(phone);
+          // Gap 4: resolve bill-number search ONLY when exactly one MongoDB customer owns the phone.
+          if (owners && owners.size === 1) {
+            const [uniqueCustomerId] = owners;
+            if (mongoose.isValidObjectId(uniqueCustomerId)) ids.add(uniqueCustomerId);
+          }
+        }
+      }
+    } catch (error) {
+      console.warn(`Sigma Customer 360 bill search unavailable (${error?.code || error?.name || "error"}).`);
+    }
+  }
+
+  return [...ids];
+}
+
+async function cloudOrdersByCustomerIds(customerIds) {
+  const map = new Map();
+  if (!offlineCloudCheckoutEnabled() || mongoose.connection.readyState !== 1 || !customerIds.length) return map;
+  const docs = await Order.find({
+    source: "CLOUD_FALLBACK",
+    customer: { $in: customerIds.filter((id) => mongoose.isValidObjectId(id)) },
+    "offlineSync.status": { $ne: "synced_to_sql" },
+  }).lean();
+  for (const doc of docs) {
+    const key = String(doc.customer || "").toLowerCase();
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(doc);
+  }
+  return map;
+}
+
 async function listSqlBackedCustomers(filter, { page, limit, skip }, sort, segment) {
   const projection = { _id: 1, name: 1, email: 1, phone: 1, status: 1, createdAt: 1, updatedAt: 1 };
   const cursor = Customer.find(filter, projection).lean().cursor({ batchSize: 100 });
@@ -60,17 +205,66 @@ async function listSqlBackedCustomers(filter, { page, limit, skip }, sort, segme
   let total = 0;
   let batch = [];
 
+  let sigmaIndex = null;
+  if (sigmaCustomer360Enabled()) {
+    try {
+      sigmaIndex = await loadSigmaCustomerIndex();
+    } catch (error) {
+      console.warn(`Sigma Customer 360 directory unavailable (${error?.code || error?.name || "error"}).`);
+    }
+  }
+
   const flush = async () => {
     if (!batch.length) return;
-    const summaries = await customerCommerceSql.customerBusinessSummaries(batch.map((customer) => String(customer._id)));
-    const summaryById = new Map(summaries.map((summary) => [summary.customerId, summary]));
+    const ids = batch.map((customer) => String(customer._id));
+    let summaryById = new Map();
+    if (commerceSqlEnabled()) {
+      try {
+        const summaries = await customerCommerceSql.customerBusinessSummaries(ids);
+        summaryById = new Map(summaries.map((summary) => [summary.customerId, summary]));
+      } catch (error) {
+        if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+      }
+    }
+    const cloudMap = await cloudOrdersByCustomerIds(ids);
+
+    // Pre-collect candidate phones and cross-account ownership map once per batch when Sigma 360 is enabled.
+    const candidatePhonesById = new Map();
+    let phoneOwnership = null;
+    if (sigmaIndex) {
+      const allBatchPhones = [];
+      for (const customer of batch) {
+        const id = String(customer._id).toLowerCase();
+        const cloudDocs = cloudMap.get(id) || [];
+        const phones = [
+          customer.phone,
+          ...cloudDocs.map((d) => d?.customerSnapshot?.phone),
+          ...cloudDocs.map((d) => d?.shippingAddress?.phone),
+        ].filter(Boolean);
+        candidatePhonesById.set(id, phones);
+        allBatchPhones.push(...phones);
+      }
+      phoneOwnership = await collectPhoneOwnershipMap(allBatchPhones);
+    }
+
     for (const customer of batch) {
-      const summary = summaryById.get(String(customer._id).toLowerCase());
-      if (!summary) throw new HttpError(503, "SQL customer business aggregates are unavailable.");
-      if (segment === "with-orders" && summary.ordersCount === 0) continue;
-      if (segment === "no-orders" && summary.ordersCount > 0) continue;
-      if (segment === "repeat" && summary.ordersCount <= 1) continue;
-      const row = { ...customer, ...summary };
+      const id = String(customer._id).toLowerCase();
+      const sqlSummary = summaryById.get(id);
+      if (commerceSqlEnabled() && summaryById.size > 0 && !sqlSummary) {
+        throw new HttpError(503, "SQL customer business aggregates are unavailable.");
+      }
+      const cloudDocs = cloudMap.get(id) || [];
+      let sigmaSummary = null;
+      if (sigmaIndex) {
+        const { uniquePhones } = filterUniquelyOwnedPhones(id, candidatePhonesById.get(id) || [], phoneOwnership);
+        sigmaSummary = summarizeUnambiguousBillsForPhones(sigmaIndex, uniquePhones);
+      }
+
+      const row = combineCustomerListRow({ customer, sqlSummary, cloudDocs, sigmaSummary });
+      if (segment === "with-orders" && row.ordersCount === 0) continue;
+      if (segment === "no-orders" && row.ordersCount > 0) continue;
+      if (segment === "repeat" && row.ordersCount <= 1) continue;
+
       total += 1;
       let low = 0;
       let high = retained.length;
@@ -100,13 +294,24 @@ async function listSqlBackedCustomers(filter, { page, limit, skip }, sort, segme
 }
 
 router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
-  if (!commerceSqlEnabled()) throw new HttpError(503, "Customer business reports are unavailable until SQL commerce is enabled.");
+  if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) {
+    throw new HttpError(503, "Customer business reports are unavailable until SQL commerce is enabled.");
+  }
   const { search, status, segment, from, to, sort } = req.q;
   const page = pagination(req.query);
   const filter = {};
   if (search) {
     const regex = new RegExp(escapeRegex(search), "i");
-    filter.$or = [{ name: regex }, { email: regex }, { phone: regex }];
+    const or = [{ name: regex }, { email: regex }, { phone: regex }];
+    const normPhone = normalizeIndianPhone(search);
+    if (normPhone) {
+      or.push({ phone: new RegExp(normPhone.split("").join("\\D*")) });
+    }
+    const orderMatchedIds = await findCustomerIdsMatchingOrders(search);
+    if (orderMatchedIds.length) {
+      or.push({ _id: { $in: orderMatchedIds.map((id) => new mongoose.Types.ObjectId(id)) } });
+    }
+    filter.$or = or;
   }
   if (status) filter.status = status;
   const fromDate = parseDate(from);
@@ -115,26 +320,113 @@ router.get("/", validate(listQuery, "query"), asyncHandler(async (req, res) => {
   res.json(await listSqlBackedCustomers(filter, page, sort, segment));
 }));
 
-router.get("/:id", asyncHandler(async (req, res) => {
-  if (!commerceSqlEnabled()) throw new HttpError(503, "Customer business details are unavailable until SQL commerce is enabled.");
-  if (!mongoose.isValidObjectId(req.params.id)) throw notFound("Customer");
-  const customer = await Customer.findById(req.params.id, {
+async function loadCustomer360(customerId) {
+  if (!mongoose.isValidObjectId(customerId)) throw notFound("Customer");
+  const customer = await Customer.findById(customerId, {
     _id: 1,
     name: 1,
     email: 1,
     phone: 1,
     status: 1,
     addresses: 1,
+    authProvider: 1,
+    emailVerified: 1,
     createdAt: 1,
     updatedAt: 1,
   }).lean();
   if (!customer) throw notFound("Customer");
-  const { summary, orders } = await customerCommerceSql.getCustomerBusinessDetails(String(customer._id));
+
+  let sqlOrders = [];
+  let sqlAvailable = true;
+  if (commerceSqlEnabled()) {
+    try {
+      const details = await customerCommerceSql.getCustomerBusinessDetails(String(customer._id));
+      sqlOrders = details.orders || [];
+      customer.notes = details.summary?.notes || "";
+    } catch (error) {
+      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+      sqlAvailable = false;
+    }
+  } else {
+    sqlAvailable = false;
+  }
+
+  const cloudDocs = offlineCloudCheckoutEnabled() && mongoose.connection.readyState === 1
+    ? await fetchCloudFallbackOrderDocs({ customer: customer._id })
+    : [];
+
+  // Phase 2B/2C: only read unambiguous (auto_phone, < 10 bills) Sigma bills through [adstyle_customer_ro]
+  // when SIGMA_CUSTOMER_360_ENABLED=YES, AND block any phone shared across >= 2 MongoDB Customer accounts.
+  let linkedOfflineBills = [];
+  let offlineLinkingAvailable = false;
+  let sharedCustomerPhoneBlocked = false;
+  let sharedCustomerPhonesCount = 0;
+  if (sigmaCustomer360Enabled()) {
+    try {
+      const mergedForPhones = mergeCustomerOnlineOrders(sqlOrders, cloudDocs);
+      const candidatePhones = [
+        customer.phone,
+        ...mergedForPhones.map((o) => o?.customerSnapshot?.phone),
+        ...mergedForPhones.map((o) => o?.shippingAddress?.phone),
+      ].filter(Boolean);
+      const phoneOwnership = await collectPhoneOwnershipMap(candidatePhones);
+      const { uniquePhones, sharedPhones } = filterUniquelyOwnedPhones(
+        String(customer._id),
+        candidatePhones,
+        phoneOwnership,
+      );
+      sharedCustomerPhoneBlocked = sharedPhones.length > 0;
+      sharedCustomerPhonesCount = sharedPhones.length;
+      const sigmaIndex = await loadSigmaCustomerIndex();
+      linkedOfflineBills = summarizeUnambiguousBillsForPhones(sigmaIndex, uniquePhones).bills;
+      offlineLinkingAvailable = true;
+    } catch (error) {
+      console.warn(`Sigma Customer 360 unavailable (${error?.code || error?.name || "error"}).`);
+    }
+  }
+
+  const data = buildCustomer360({ customer, sqlOrders, cloudOrders: cloudDocs, linkedOfflineBills });
+  const mergedOnline = mergeCustomerOnlineOrders(sqlOrders, cloudDocs);
+  return {
+    ...data,
+    sqlAvailable,
+    offlineLinkingAvailable,
+    sharedCustomerPhoneBlocked,
+    sharedCustomerPhonesCount,
+    onlineOrdersCount: mergedOnline.length,
+  };
+}
+
+router.get("/sigma-directory", asyncHandler(async (_req, res) => {
+  if (!sigmaCustomer360Enabled()) {
+    return res.status(503).json({
+      error: "Sigma Customer 360 read-only integration is disabled (SIGMA_CUSTOMER_360_ENABLED=NO).",
+      enabled: false,
+    });
+  }
+  const summary = await getSigmaCustomerDirectorySummary();
+  return res.json({ enabled: true, ...summary });
+}));
+
+router.get("/:id", asyncHandler(async (req, res) => {
+  if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) {
+    throw new HttpError(503, "Customer business details are unavailable until SQL commerce is enabled.");
+  }
+  const result = await loadCustomer360(req.params.id);
+  res.json(result);
+}));
+
+router.get("/:id/history", asyncHandler(async (req, res) => {
+  if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) {
+    throw new HttpError(503, "Customer history is unavailable until SQL commerce is enabled.");
+  }
+  const result = await loadCustomer360(req.params.id);
   res.json({
-    customer: { ...customer, ...summary },
-    orders: orders.map((order) => ({ ...order, itemsCount: order.items.reduce((sum, item) => sum + item.quantity, 0), items: undefined })),
-    averageOrderValue: summary.averageOrderValue,
-    firstOrderAt: summary.firstOrderAt,
+    customerId: String(result.customer._id),
+    summary: result.summary,
+    history: result.history,
+    timeline: result.timeline,
+    offlineLinkingAvailable: result.offlineLinkingAvailable,
   });
 }));
 
@@ -173,7 +465,7 @@ router.put("/:id", can("customers:write"), validate(body), asyncHandler(async (r
   res.json({ customer: customerIdentity(customer) });
 }));
 
-router.delete("/:id", can("customers:write"), asyncHandler(async (req, res) => {
+router.delete("/:id", can("customers:write"), asyncHandler(async (_req, res) => {
   throw new HttpError(503, "Customer deletion requires an SQL order-reference check; no deletion was performed.");
 }));
 

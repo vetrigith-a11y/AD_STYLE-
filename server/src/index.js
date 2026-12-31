@@ -11,6 +11,7 @@ import { createOfflineOrderSyncScheduler } from "./services/offlineOrderSyncSche
 import { offlineOrderSyncService } from "./services/offlineOrderSyncService.js";
 import { warmPublicCatalogCache } from "./routes/publicWebsite.js";
 import { closePool as closeSigmaPool } from "./services/sqlServer.js";
+import { closeSigmaCustomerPool } from "./services/sigmaCustomerSql.js";
 import { closeWebPool } from "./services/webDb.js";
 import { createReservationExpiryScheduler } from "./services/reservationExpiryScheduler.js";
 import { attachStartupStage } from "./utils/safeStartupError.js";
@@ -31,6 +32,7 @@ export async function startApi({ port = env.port, appInstance = app } = {}) {
       closeAdminAuthPool,
       closeCommercePool,
       closeSigmaPool,
+      closeSigmaCustomerPool,
       closeWebPool,
       () => mongoose.disconnect(),
     ],
