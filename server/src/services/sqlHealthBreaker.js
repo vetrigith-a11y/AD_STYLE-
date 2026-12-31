@@ -120,9 +120,10 @@ export function createSqlHealthBreaker({
   return { run, snapshot, reset, recordSuccess, recordFailure };
 }
 
-/** Three independent breakers — a Sigma outage never trips Web SQL or Commerce SQL. */
+/** Four independent breakers — a Sigma or Customer 360 outage never trips Web SQL or Commerce SQL. */
 export const sqlHealthBreakers = {
   webSql: createSqlHealthBreaker({ name: "webSql" }),
   commerceSql: createSqlHealthBreaker({ name: "commerceSql" }),
   sigmaSql: createSqlHealthBreaker({ name: "sigmaSql" }),
+  sigmaCustomerSql: createSqlHealthBreaker({ name: "sigmaCustomerSql" }),
 };

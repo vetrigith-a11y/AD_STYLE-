@@ -18,7 +18,7 @@
  *  - Zero PII: NEVER select Remarks1..20, Account, customer names, phone numbers, or cost (OtherInfo4).
  */
 import { readQuery, sql } from "./sqlServer.js";
-import { isSigmaUnavailable } from "./sigma.js";
+import { canReadBatchTable, isRealSize, isSigmaUnavailable } from "./sigma.js";
 
 export const STORE_TIMEZONE = process.env.STORE_TIMEZONE || "Asia/Kolkata";
 export const OFFLINE_REVENUE_FIELD = "NetInvoiceAmount";
@@ -460,6 +460,339 @@ export async function offlineRecentBills(limit = 8, { query = readQuery } = {}) 
     amount: round2(r.amount),
     items: n(r.items),
   }));
+}
+
+const PAYMENT_KEYS = [
+  ["cash", "Cash"],
+  ["card", "Card"],
+  ["gpay", "GPay"],
+  ["paytm", "Paytm"],
+  ["phonepay", "PhonePe"],
+  ["cheque", "Cheque"],
+  ["swipe", "Swipe"],
+  ["loan", "Loan"],
+];
+
+function extractPayments(row = {}) {
+  const payments = {
+    cash: round2(row.cash),
+    card: round2(row.card),
+    gpay: round2(row.gpay),
+    paytm: round2(row.paytm),
+    phonepay: round2(row.phonepay),
+    cheque: round2(row.cheque),
+    swipe: round2(row.swipe),
+    loan: round2(row.loan),
+  };
+  const methods = PAYMENT_KEYS
+    .filter(([key]) => payments[key] > 0)
+    .map(([key, label]) => ({ key, label, amount: payments[key] }));
+  const total = round2(Object.values(payments).reduce((sum, v) => sum + v, 0));
+  return { ...payments, total, methods };
+}
+
+function escapeSqlLike(value) {
+  return String(value).replace(/[\\%_[\]]/g, (ch) => `\\${ch}`);
+}
+
+const cleanAttr = (v) => {
+  const text = String(v ?? "").trim();
+  return text && text !== "-" ? text : "";
+};
+
+const BILL_SORT_SQL = Object.freeze({
+  newest: "f.Date DESC, f.ID DESC",
+  oldest: "f.Date ASC, f.ID ASC",
+  "amount-desc": "f.NetInvoiceAmount DESC, f.Date DESC, f.ID DESC",
+  "amount-asc": "f.NetInvoiceAmount ASC, f.Date DESC, f.ID DESC",
+});
+
+/**
+ * Paginated list of Sigma offline (in-store) shop bills from dbo.Trans_Inventory_Finance.
+ * Preserves exact bill numbers (e.g. SIB-965). Strictly read-only, ZERO PII, ZERO cost columns.
+ */
+export async function offlineListBills(
+  { search = "", from, to, sort = "newest", page = 1, limit = 20 } = {},
+  { query = readQuery } = {},
+) {
+  const safePage = Math.min(Math.max(Math.trunc(Number(page) || 1), 1), 100000);
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 20), 1), 100);
+  const offset = (safePage - 1) * safeLimit;
+  const orderBy = BILL_SORT_SQL[sort] || BILL_SORT_SQL.newest;
+
+  const where = ["f.FormName = N'Sales'", "f.Type = N'Bill'"];
+  const params = {};
+
+  const trimmedSearch = String(search || "").trim();
+  if (trimmedSearch) {
+    where.push("f.VNo LIKE @search ESCAPE '\\'");
+    params.search = { type: sql.NVarChar(80), value: `%${escapeSqlLike(trimmedSearch.slice(0, 40))}%` };
+  }
+  if (from) {
+    assertYmd(from, "Start date");
+    where.push("f.Date >= @from");
+    params.from = { type: sql.Date, value: from };
+  }
+  if (to) {
+    assertYmd(to, "End date");
+    if (from && from > to) throw new TypeError("Start date must be on or before end date.");
+    where.push("f.Date < @toExclusive");
+    params.toExclusive = { type: sql.Date, value: addDays(to, 1) };
+  }
+
+  const whereSql = where.join(" AND ");
+  const [countRows, rows] = await Promise.all([
+    query(`
+      SELECT COUNT_BIG(*) AS total,
+             COALESCE(SUM(CAST(ISNULL(f.NetInvoiceAmount, 0) AS decimal(19,2))), 0) AS totalAmount
+      FROM dbo.Trans_Inventory_Finance f
+      WHERE ${whereSql}`, params),
+    query(`
+      SELECT f.ID,
+             f.VNo,
+             f.Date,
+             f.SaveDate,
+             f.BillType,
+             CAST(ISNULL(f.NetAmount, 0) AS decimal(19,2)) AS gross,
+             CAST(ISNULL(f.DiscountAmount1, 0) + ISNULL(f.DiscountAmount2, 0) + ISNULL(f.PointsDiscount, 0) AS decimal(19,2)) AS discounts,
+             CAST(ISNULL(f.ReturnNetAmount, 0) AS decimal(19,2)) AS returns,
+             CAST(ISNULL(f.NetInvoiceAmount, 0) AS decimal(19,2)) AS netInvoiced,
+             CAST(ISNULL(f.InvoiceAmount, 0) AS decimal(19,2)) AS invoiceAmount,
+             CAST(ISNULL(f.RoundedOff, 0) AS decimal(19,2)) AS roundedOff,
+             CAST(ISNULL(f.Cash, 0) AS decimal(19,2)) AS cash,
+             CAST(ISNULL(f.Card, 0) AS decimal(19,2)) AS card,
+             CAST(ISNULL(f.GPay, 0) AS decimal(19,2)) AS gpay,
+             CAST(ISNULL(f.Paytm, 0) AS decimal(19,2)) AS paytm,
+             CAST(ISNULL(f.PhonePay, 0) AS decimal(19,2)) AS phonepay,
+             CAST(ISNULL(f.Cheque, 0) AS decimal(19,2)) AS cheque,
+             CAST(ISNULL(f.SwipeAmount, 0) AS decimal(19,2)) AS swipe,
+             CAST(ISNULL(f.LoanAmount, 0) AS decimal(19,2)) AS loan,
+             (SELECT SUM(CAST(ISNULL(s.OutputQty, 0) AS decimal(19,3)))
+                FROM dbo.Trans_Inventory_SOM s
+               WHERE s.VNO = f.VNo AND s.FormName = f.FormName AND s.Type = N'Bill') AS items,
+             (SELECT SUM(CAST(ISNULL(s.InputQty, 0) AS decimal(19,3)))
+                FROM dbo.Trans_Inventory_SOM s
+               WHERE s.VNO = f.VNo AND s.FormName = f.FormName AND s.Type = N'Return') AS returnItems
+      FROM dbo.Trans_Inventory_Finance f
+      WHERE ${whereSql}
+      ORDER BY ${orderBy}
+      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY`, {
+      ...params,
+      offset: { type: sql.Int, value: offset },
+      limit: { type: sql.Int, value: safeLimit },
+    }),
+  ]);
+
+  const total = n(countRows?.[0]?.total);
+  const totalAmount = round2(countRows?.[0]?.totalAmount);
+
+  return {
+    items: (rows || []).map((r) => {
+      const payments = extractPayments(r);
+      const netInvoiced = round2(r.netInvoiced);
+      return {
+        id: `sigma-${r.VNo}`,
+        billNo: r.VNo,
+        billType: r.BillType || "Cash Bill",
+        channel: "offline",
+        orderType: "OFFLINE",
+        salesChannel: "PHYSICAL_STORE",
+        source: "SIGMA_READ_ONLY",
+        date: localSqlDateTimeToUtc(r.SaveDate || r.Date),
+        itemsCount: n(r.items),
+        returnItemsCount: n(r.returnItems),
+        gross: round2(r.gross),
+        discounts: round2(r.discounts),
+        returns: round2(r.returns),
+        roundedOff: round2(r.roundedOff),
+        amount: netInvoiced,
+        netInvoiced,
+        invoiceAmount: round2(r.invoiceAmount),
+        paymentStatus: "paid",
+        status: "billed",
+        payments,
+        customerLabel: "Walk-in / Shop Customer",
+        customerLinked: false,
+      };
+    }),
+    total,
+    totalAmount,
+    page: safePage,
+    limit: safeLimit,
+    pages: Math.max(1, Math.ceil(total / safeLimit)),
+    revenueField: OFFLINE_REVENUE_FIELD,
+    timeZone: STORE_TIMEZONE,
+    unverified: [...OFFLINE_UNVERIFIED_NOTES],
+  };
+}
+
+/**
+ * Full itemized read-only detail for a single Sigma offline shop bill (exact VNo, e.g. SIB-965).
+ * Joins dbo.Trans_Inventory_Finance (authoritative header/totals) with dbo.Trans_Inventory_SOM (lines)
+ * and dbo.Master_Inventory_Product (names/categories). Enriches size/colour from Master_Batch when readable.
+ * Strictly read-only, ZERO PII, ZERO cost columns (no OtherInfo4, CostRate, Profit).
+ */
+export async function offlineBillDetail(
+  billNo,
+  { query = readQuery, lookupBatches = null } = {},
+) {
+  const exactBillNo = typeof billNo === "string" ? billNo : String(billNo ?? "");
+  if (!exactBillNo || exactBillNo !== exactBillNo.trim() || exactBillNo.length > 40) {
+    return null;
+  }
+
+  const params = { billNo: { type: sql.NVarChar(40), value: exactBillNo } };
+  const [headerRows, lineRows] = await Promise.all([
+    query(`
+      SELECT TOP (1)
+             f.ID,
+             f.VNo,
+             f.FormName,
+             f.Type,
+             f.Date,
+             f.SaveDate,
+             f.BillType,
+             CAST(ISNULL(f.NetAmount, 0) AS decimal(19,2)) AS gross,
+             CAST(ISNULL(f.DiscountAmount1, 0) AS decimal(19,2)) AS discount1,
+             CAST(ISNULL(f.DiscountAmount2, 0) AS decimal(19,2)) AS discount2,
+             CAST(ISNULL(f.PointsDiscount, 0) AS decimal(19,2)) AS pointsDiscount,
+             CAST(ISNULL(f.OtherCharge, 0) AS decimal(19,2)) AS otherCharges,
+             CAST(ISNULL(f.ReturnNetAmount, 0) AS decimal(19,2)) AS returns,
+             CAST(ISNULL(f.NetInvoiceAmount, 0) AS decimal(19,2)) AS netInvoiced,
+             CAST(ISNULL(f.InvoiceAmount, 0) AS decimal(19,2)) AS invoiceAmount,
+             CAST(ISNULL(f.RoundedOff, 0) AS decimal(19,2)) AS roundedOff,
+             CAST(ISNULL(f.Cash, 0) AS decimal(19,2)) AS cash,
+             CAST(ISNULL(f.Card, 0) AS decimal(19,2)) AS card,
+             CAST(ISNULL(f.GPay, 0) AS decimal(19,2)) AS gpay,
+             CAST(ISNULL(f.Paytm, 0) AS decimal(19,2)) AS paytm,
+             CAST(ISNULL(f.PhonePay, 0) AS decimal(19,2)) AS phonepay,
+             CAST(ISNULL(f.Cheque, 0) AS decimal(19,2)) AS cheque,
+             CAST(ISNULL(f.SwipeAmount, 0) AS decimal(19,2)) AS swipe,
+             CAST(ISNULL(f.LoanAmount, 0) AS decimal(19,2)) AS loan
+      FROM dbo.Trans_Inventory_Finance f
+      WHERE f.FormName = N'Sales' AND f.Type = N'Bill' AND f.VNo = @billNo`, params),
+    query(`
+      SELECT s.AID,
+             s.VNO,
+             s.Type,
+             s.ProductName AS productId,
+             p.Name AS modelName,
+             p.ShortName AS shortName,
+             p.Category AS category,
+             s.BatchNo AS batchNo,
+             CAST(ISNULL(s.Qty, 0) AS decimal(19,3)) AS qty,
+             CAST(ISNULL(s.InputQty, 0) AS decimal(19,3)) AS inputQty,
+             CAST(ISNULL(s.OutputQty, 0) AS decimal(19,3)) AS outputQty,
+             CAST(ISNULL(s.Price, 0) AS decimal(19,2)) AS price,
+             CAST(ISNULL(s.InclusivePrice, 0) AS decimal(19,2)) AS inclusivePrice,
+             CAST(ISNULL(s.MRP, 0) AS decimal(19,2)) AS mrp,
+             CAST(ISNULL(s.NetAmount, 0) AS decimal(19,2)) AS lineNetAmount,
+             s.Comments5 AS ledgerColour,
+             s.Comments6 AS ledgerSize
+      FROM dbo.Trans_Inventory_SOM s
+      LEFT JOIN dbo.Master_Inventory_Product p ON p.ID = s.ProductName
+      WHERE s.FormName = N'Sales' AND s.VNO = @billNo
+      ORDER BY s.AID ASC`, params),
+  ]);
+
+  const h = (headerRows || []).find((r) => r.VNo === exactBillNo);
+  if (!h) return null;
+
+  const exactLines = (lineRows || []).filter((r) => r.VNO === exactBillNo);
+  const batchNos = [...new Set(exactLines.map((r) => cleanAttr(r.batchNo)).filter(Boolean))].slice(0, 100);
+  let batchMap = new Map();
+  if (batchNos.length) {
+    try {
+      if (typeof lookupBatches === "function") {
+        batchMap = await lookupBatches(batchNos);
+      } else if (await canReadBatchTable()) {
+        const bParams = Object.fromEntries(batchNos.map((b, idx) => [`b${idx}`, { type: sql.NVarChar(32), value: b }]));
+        const inList = batchNos.map((_, idx) => `@b${idx}`).join(", ");
+        const bRows = await query(
+          `SELECT b.ID, b.Size, b.Colour FROM dbo.Master_Batch b WHERE b.ID IN (${inList})`,
+          bParams,
+        );
+        batchMap = new Map((bRows || []).map((b) => [b.ID, b]));
+      }
+    } catch {
+      batchMap = new Map();
+    }
+  }
+
+  const items = exactLines.map((r, index) => {
+    const isReturn = String(r.Type || "").toLowerCase() === "return";
+    const qty = isReturn ? n(r.inputQty || r.qty) : n(r.outputQty || r.qty);
+    const unitPrice = round2(r.inclusivePrice || r.price || r.mrp);
+    const lineTotal = round2(r.lineNetAmount || (qty * unitPrice));
+    const batch = batchMap.get(cleanAttr(r.batchNo));
+    const rawMasterSize = cleanAttr(batch?.Size);
+    const rawLedgerSize = cleanAttr(r.ledgerSize);
+    const size = isRealSize(rawMasterSize) ? rawMasterSize : isRealSize(rawLedgerSize) ? rawLedgerSize : "";
+    const colour = cleanAttr(batch?.Colour) || cleanAttr(r.ledgerColour);
+    return {
+      lineNo: index + 1,
+      aid: r.AID,
+      type: isReturn ? "return" : "sale",
+      productId: r.productId || "",
+      sku: r.productId || r.modelName || "",
+      name: cleanAttr(r.shortName) || cleanAttr(r.modelName) || r.productId || "Item",
+      category: cleanAttr(r.category),
+      batchNo: cleanAttr(r.batchNo),
+      size,
+      colour,
+      quantity: qty,
+      mrp: round2(r.mrp),
+      unitPrice,
+      lineTotal: isReturn ? -Math.abs(lineTotal) : lineTotal,
+    };
+  });
+
+  const discount1 = round2(h.discount1);
+  const discount2 = round2(h.discount2);
+  const pointsDiscount = round2(h.pointsDiscount);
+  const totalDiscount = round2(discount1 + discount2 + pointsDiscount);
+  const netInvoiced = round2(h.netInvoiced);
+  const invoiceAmount = round2(h.invoiceAmount);
+  const payments = extractPayments(h);
+
+  return {
+    id: `sigma-${h.VNo}`,
+    billNo: h.VNo,
+    billType: h.BillType || "Cash Bill",
+    channel: "offline",
+    orderType: "OFFLINE",
+    salesChannel: "PHYSICAL_STORE",
+    source: "SIGMA_READ_ONLY",
+    date: localSqlDateTimeToUtc(h.SaveDate || h.Date),
+    status: "billed",
+    paymentStatus: "paid",
+    items,
+    itemsCount: items.filter((i) => i.type === "sale").reduce((s, i) => s + i.quantity, 0),
+    returnItemsCount: items.filter((i) => i.type === "return").reduce((s, i) => s + i.quantity, 0),
+    subtotal: round2(h.gross),
+    discounts: {
+      discount1,
+      discount2,
+      pointsDiscount,
+      total: totalDiscount,
+    },
+    otherCharges: round2(h.otherCharges),
+    returns: round2(h.returns),
+    roundedOff: round2(h.roundedOff),
+    netInvoiced,
+    invoiceAmount,
+    roundingDelta: round2(netInvoiced - invoiceAmount),
+    total: netInvoiced,
+    revenueField: OFFLINE_REVENUE_FIELD,
+    payments,
+    customer: {
+      name: "Walk-in / Shop Customer",
+      linked: false,
+      note: "Zero customer PII is read from Sigma in Phase 1. Customer linking is planned for Phase 2.",
+    },
+    timeZone: STORE_TIMEZONE,
+    unverified: [...OFFLINE_UNVERIFIED_NOTES],
+  };
 }
 
 export { isSigmaUnavailable };
