@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/admin/:path*",
-      "destination": "https://ad-style-adminserver-production.up.railway.app/api/admin/:path*"
+      "destination": "https://ad-style-adminserver-staging-staging.up.railway.app/api/admin/:path*"
     },
     {
       "source": "/website-files/:path*",
-      "destination": "https://ad-style-adminserver-production.up.railway.app/website-files/:path*"
+      "destination": "https://ad-style-adminserver-staging-staging.up.railway.app/website-files/:path*"
     },
     {
       "source": "/(.*)",
