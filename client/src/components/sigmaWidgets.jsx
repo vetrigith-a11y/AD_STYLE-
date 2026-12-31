@@ -153,8 +153,8 @@ export function SalesChannels() {
 
 const CHANNEL_TONE = { online: "accent", offline: "info" };
 
-export function ChannelBadge({ channel }) {
-  return <Badge tone={CHANNEL_TONE[channel]} dot>{channel === "online" ? "Online" : "Offline"}</Badge>;
+export function ChannelBadge({ channel, className }) {
+  return <Badge tone={CHANNEL_TONE[channel]} dot className={className}>{channel === "online" ? "Online" : "Offline"}</Badge>;
 }
 
 /** Latest orders from both channels: website orders and shop bills, newest first. */
@@ -175,7 +175,9 @@ export function CombinedRecentOrders({ data, error, reload, delay = 0 }) {
               <Tr key={row.id}>
                 <Td><ChannelBadge channel={row.channel} /></Td>
                 <Td className="whitespace-nowrap font-semibold text-ink">
-                  {row.channel === "online" ? <Link to={`/orders/${row.id}`} className="hover:text-accent-2">{row.ref}</Link> : row.ref}
+                  {row.channel === "online"
+                    ? <Link to={`/orders/${row.id}`} className="hover:text-accent-2">{row.ref}</Link>
+                    : <Link to={`/orders?channel=offline&bill=${encodeURIComponent(row.ref)}`} className="font-mono hover:text-[#9cc4ff]">{row.ref}</Link>}
                 </Td>
                 <Td className="max-w-56 truncate">
                   {row.channel === "online"
