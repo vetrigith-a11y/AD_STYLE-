@@ -11,6 +11,7 @@ import {
   matchOfflineBillToCustomer,
   mergeCustomerOnlineOrders,
 } from "../server/src/services/customer360Service.js";
+import { createCommerceRepositories } from "../server/src/services/commerceRepositories.js";
 
 describe("Indian phone normalization & masking", () => {
   it("normalizes valid Indian mobile formats and rejects invalid or dummy values", () => {
@@ -296,5 +297,52 @@ describe("Phase 2C gap protections (cross-account phone guard, list summary & la
     assert.match(source, /offlineDetailResponse\?\.bill\?\.billNo === selectedEntry\?\.ref/);
     assert.match(source, /<BillDetailPanel[\s\S]*?loading=\{panelLoading\}[\s\S]*?error=\{panelError\}[\s\S]*?onRetry=\{panelRetry\}/);
     assert.match(source, /<BillDetailContent[\s\S]*?loading=\{panelLoading\}[\s\S]*?error=\{panelError\}[\s\S]*?onRetry=\{panelRetry\}/);
+  });
+
+  it("blocks auto-linking for blank-profile Google users sharing a phone solely inside Commerce SQL orders", async () => {
+    const calls = [];
+    const fakeDriver = {
+      Char: (n) => `Char(${n})`,
+      Request: class {
+        constructor() { this.inputs = {}; }
+        input(name, type, value) { this.inputs[name] = { type, value }; return this; }
+        async query(statement) {
+          calls.push({ statement, inputs: this.inputs });
+          return {
+            recordset: [
+              { CustomerId: "677000000000000000000301", CustomerPhone: "+91 98401 77777", ShippingPhone: null },
+              { CustomerId: "677000000000000000000302", CustomerPhone: "", ShippingPhone: "098401-77777" },
+            ],
+          };
+        }
+      },
+    };
+    const repos = createCommerceRepositories({ getPool: async () => ({}), driver: fakeDriver });
+    const rows = await repos.orders.findCustomerPhonesByNormalizedPhones(["+91 98401 77777", "1234567890", ""]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].inputs.p0.value, "9840177777");
+    assert.equal(calls[0].inputs.p1, undefined); // dummy phone rejected before SQL
+    assert.match(calls[0].statement, /FROM dbo\.Orders/);
+    assert.doesNotMatch(calls[0].statement, /Trans_Inventory_Finance|AD_STYLES2026/);
+
+    const ownership = buildCustomerPhoneOwnershipMap(rows.map((r) => ({
+      _id: r.customerId,
+      phone: "",
+      orderPhones: [r.customerPhone, r.shippingPhone].filter(Boolean),
+    })));
+    assert.deepEqual(filterUniquelyOwnedPhones("677000000000000000000301", ["9840177777"], ownership), {
+      uniquePhones: [],
+      sharedPhones: ["9840177777"],
+    });
+    assert.deepEqual(filterUniquelyOwnedPhones("677000000000000000000302", ["9840177777"], ownership), {
+      uniquePhones: [],
+      sharedPhones: ["9840177777"],
+    });
+
+    // Fail-closed guard in routes/customers.js
+    const routeSrc = fs.readFileSync(path.resolve(process.cwd(), "server", "src", "routes", "customers.js"), "utf8");
+    assert.match(routeSrc, /findOrderCustomerPhonesByNormalizedPhones/);
+    assert.match(routeSrc, /return null;/);
+    assert.match(routeSrc, /if \(phoneOwnership\)/);
   });
 });

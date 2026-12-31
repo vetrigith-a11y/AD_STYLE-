@@ -389,6 +389,10 @@ export function createCustomerCommerceSqlService({
       });
     },
 
+    findOrderCustomerPhonesByNormalizedPhones(phones = []) {
+      return repositories.orders.findCustomerPhonesByNormalizedPhones(phones);
+    },
+
     async updateAdminOrderNotes(orderId, notes) {
       return runAdminOperation(async () => {
         const order = await repositories.orders.updateNotes(orderId, notes);

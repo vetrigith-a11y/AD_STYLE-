@@ -2,7 +2,26 @@ import { withTailscaleConnector } from "./tailscaleSql.js";
 
 const bool = (value, fallback) => (value === undefined || value === "" ? fallback : /^(1|true|yes)$/i.test(value));
 
-const REQUIRED_DATABASE = "AD_STYLE_ADMIN_AUTH";
+export const ALLOWED_ADMIN_AUTH_DATABASES = Object.freeze([
+  "AD_STYLE_ADMIN_AUTH",
+  "AD_STYLE_ADMIN_AUTH_STAGING",
+]);
+const ALLOWED_DATABASES = new Set(ALLOWED_ADMIN_AUTH_DATABASES);
+
+export const APPROVED_ADMIN_AUTH_TEST_PAIRS = Object.freeze({
+  AD_STYLE_ADMIN_AUTH: "adstyle_admin_auth_app",
+  AD_STYLE_ADMIN_AUTH_STAGING: "adstyle_admin_auth_staging",
+});
+
+export const isAllowedAdminAuthDatabase = (database) => ALLOWED_DATABASES.has(String(database || ""));
+
+export const isApprovedAdminAuthTestPair = (database, user) => {
+  const expectedUser = Object.prototype.hasOwnProperty.call(APPROVED_ADMIN_AUTH_TEST_PAIRS, database)
+    ? APPROVED_ADMIN_AUTH_TEST_PAIRS[database]
+    : undefined;
+  return Boolean(expectedUser && user === expectedUser);
+};
+
 const portValue = process.env.ADMIN_AUTH_SQL_PORT?.trim();
 
 export const adminAuthSqlEnv = {
@@ -18,7 +37,7 @@ export const adminAuthSqlEnv = {
 
 export const adminAuthSqlConfigured = () => Boolean(
   adminAuthSqlEnv.server
-  && adminAuthSqlEnv.database === REQUIRED_DATABASE
+  && isAllowedAdminAuthDatabase(adminAuthSqlEnv.database)
   && adminAuthSqlEnv.user
   && adminAuthSqlEnv.password
   && (adminAuthSqlEnv.port === undefined
@@ -28,7 +47,7 @@ export const adminAuthSqlConfigured = () => Boolean(
 
 export function adminAuthSqlConnectionConfig() {
   if (!adminAuthSqlConfigured()) {
-    throw new Error("Admin authentication SQL is not configured for the dedicated AD_STYLE_ADMIN_AUTH database.");
+    throw new Error("Admin authentication SQL is not configured for an approved AD_STYLE_ADMIN_AUTH database.");
   }
   const config = {
     server: adminAuthSqlEnv.server,
