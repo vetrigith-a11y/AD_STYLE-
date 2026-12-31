@@ -1,6 +1,11 @@
 import { randomBytes } from "node:crypto";
 import sql from "mssql";
-import { adminAuthSqlConfigured, adminAuthSqlConnectionConfig } from "../config/adminAuthSql.js";
+import {
+  adminAuthSqlConfigured,
+  adminAuthSqlConnectionConfig,
+  adminAuthSqlEnv,
+  isApprovedAdminAuthTestPair,
+} from "../config/adminAuthSql.js";
 import { HttpError } from "../utils/http.js";
 import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.js";
 
@@ -38,12 +43,11 @@ async function getPool() {
       process.env.ADMIN_AUTH_SQL_INTEGRATION !== "1"
       || process.env.ADMIN_AUTH_SQL_DISPOSABLE !== "YES"
       || process.env.ADMIN_AUTH_SQL_SERVER !== "127.0.0.1"
-      || process.env.ADMIN_AUTH_SQL_DATABASE !== "AD_STYLE_ADMIN_AUTH"
+      || !isApprovedAdminAuthTestPair(process.env.ADMIN_AUTH_SQL_DATABASE, process.env.ADMIN_AUTH_SQL_USER)
       || !Number.isInteger(port)
       || port < 1
       || port > 65535
       || process.env.ADMIN_AUTH_SQL_INSTANCE
-      || process.env.ADMIN_AUTH_SQL_USER !== "adstyle_admin_auth_app"
     ) {
       throw new HttpError(503, "Admin authentication SQL integration requires its approved local test database.");
     }
@@ -59,7 +63,7 @@ async function getPool() {
     poolPromise = pool.connect()
       .then(async (connected) => {
         try {
-          await assertTestSqlIdentity(connected, "AD_STYLE_ADMIN_AUTH");
+          await assertTestSqlIdentity(connected, adminAuthSqlEnv.database);
           return connected;
         } catch (error) {
           await connected.close().catch(() => {});

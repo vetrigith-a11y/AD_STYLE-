@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { getCommercePool, sql } from "./commerceSql.js";
+import { normalizeIndianPhone } from "../utils/phone.js";
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 const ORDER_STATUSES = new Set(["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"]);
@@ -2063,6 +2064,38 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
         if (!result.rowsAffected?.some((count) => count === 1)) throw commerceError("COMMERCE_ORDER_NOT_FOUND", "Order not found.");
         return orders.getById(id, { transaction: tx });
       });
+    },
+
+    async findCustomerPhonesByNormalizedPhones(phones = []) {
+      const normalized = [...new Set(
+        (Array.isArray(phones) ? phones : []).map(normalizeIndianPhone).filter(Boolean),
+      )];
+      if (!normalized.length) return [];
+      const pool = await getPool();
+      const rows = [];
+      for (let i = 0; i < normalized.length; i += 100) {
+        const chunk = normalized.slice(i, i + 100);
+        const params = {};
+        const inList = chunk.map((phone, idx) => {
+          params[`p${idx}`] = [driver.Char(10), phone];
+          return `@p${idx}`;
+        }).join(", ");
+        const result = await query(pool, driver, `SELECT DISTINCT
+            o.CustomerId,
+            o.CustomerPhone,
+            JSON_VALUE(o.ShippingAddressJson, '$.phone') AS ShippingPhone
+          FROM dbo.Orders AS o
+          WHERE RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL(o.CustomerPhone, N''), N'+', N''), N'-', N''), N' ', N''), N'(', N''), N')', N''), 10) IN (${inList})
+             OR RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL(JSON_VALUE(o.ShippingAddressJson, '$.phone'), N''), N'+', N''), N'-', N''), N' ', N''), N'(', N''), N')', N''), 10) IN (${inList});`, params);
+        for (const row of result.recordset || []) {
+          rows.push({
+            customerId: String(row.CustomerId || "").trim().toLowerCase(),
+            customerPhone: row.CustomerPhone || "",
+            shippingPhone: row.ShippingPhone || "",
+          });
+        }
+      }
+      return rows;
     },
 
     async updateNotes(orderId, notes) {

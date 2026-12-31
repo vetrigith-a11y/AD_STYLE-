@@ -72,8 +72,10 @@ function customerIdentity(customer) {
 
 /**
  * Builds a normalized-phone -> Set<customerId> map across ALL MongoDB Customer accounts
- * (profile phone + cloud-fallback checkout phones when enabled) for the given candidate phones.
- * Ensures a phone shared across >= 2 Customer accounts is never auto-linked to either account.
+ * (profile phone + cloud-fallback checkout phones + AD_STYLE_COMMERCE SQL order phones)
+ * for the given candidate phones. Ensures a phone shared across >= 2 Customer accounts
+ * (including blank-profile Google sign-ups) is never auto-linked to either account.
+ * Fails closed (returns null) if Commerce SQL ownership lookup is unavailable.
  */
 async function collectPhoneOwnershipMap(candidatePhones = []) {
   const normalized = [...new Set(candidatePhones.map(normalizeIndianPhone).filter(Boolean))];
@@ -109,6 +111,25 @@ async function collectPhoneOwnershipMap(candidatePhones = []) {
         phone: "",
         orderPhones: [o.customerSnapshot?.phone, o.shippingAddress?.phone].filter(Boolean),
       });
+    }
+  }
+
+  if (commerceSqlEnabled()) {
+    try {
+      const sqlRows = await customerCommerceSql.findOrderCustomerPhonesByNormalizedPhones(normalized);
+      for (const row of sqlRows || []) {
+        const cid = String(row.customerId || "").trim().toLowerCase();
+        if (!mongoose.isValidObjectId(cid)) continue;
+        records.push({
+          _id: cid,
+          phone: "",
+          orderPhones: [row.customerPhone, row.shippingPhone].filter(Boolean),
+        });
+      }
+    } catch (error) {
+      // Fail closed: skip auto-linking rather than risk linking a shared SQL order phone during an outage.
+      console.warn(`Customer 360 SQL phone ownership check unavailable (${error?.code || error?.name || "error"}).`);
+      return null;
     }
   }
 
@@ -164,12 +185,14 @@ async function findCustomerIdsMatchingOrders(search) {
       const sigmaPhones = await findUnambiguousPhonesByBillSearch(trimmed);
       if (sigmaPhones.length) {
         const ownership = await collectPhoneOwnershipMap(sigmaPhones);
-        for (const phone of sigmaPhones) {
-          const owners = ownership.get(phone);
-          // Gap 4: resolve bill-number search ONLY when exactly one MongoDB customer owns the phone.
-          if (owners && owners.size === 1) {
-            const [uniqueCustomerId] = owners;
-            if (mongoose.isValidObjectId(uniqueCustomerId)) ids.add(uniqueCustomerId);
+        if (ownership) {
+          for (const phone of sigmaPhones) {
+            const owners = ownership.get(phone);
+            // Gap 4: resolve bill-number search ONLY when exactly one MongoDB customer owns the phone.
+            if (owners && owners.size === 1) {
+              const [uniqueCustomerId] = owners;
+              if (mongoose.isValidObjectId(uniqueCustomerId)) ids.add(uniqueCustomerId);
+            }
           }
         }
       }
@@ -255,7 +278,7 @@ async function listSqlBackedCustomers(filter, { page, limit, skip }, sort, segme
       }
       const cloudDocs = cloudMap.get(id) || [];
       let sigmaSummary = null;
-      if (sigmaIndex) {
+      if (sigmaIndex && phoneOwnership) {
         const { uniquePhones } = filterUniquelyOwnedPhones(id, candidatePhonesById.get(id) || [], phoneOwnership);
         sigmaSummary = summarizeUnambiguousBillsForPhones(sigmaIndex, uniquePhones);
       }
@@ -370,16 +393,18 @@ async function loadCustomer360(customerId) {
         ...mergedForPhones.map((o) => o?.shippingAddress?.phone),
       ].filter(Boolean);
       const phoneOwnership = await collectPhoneOwnershipMap(candidatePhones);
-      const { uniquePhones, sharedPhones } = filterUniquelyOwnedPhones(
-        String(customer._id),
-        candidatePhones,
-        phoneOwnership,
-      );
-      sharedCustomerPhoneBlocked = sharedPhones.length > 0;
-      sharedCustomerPhonesCount = sharedPhones.length;
-      const sigmaIndex = await loadSigmaCustomerIndex();
-      linkedOfflineBills = summarizeUnambiguousBillsForPhones(sigmaIndex, uniquePhones).bills;
-      offlineLinkingAvailable = true;
+      if (phoneOwnership) {
+        const { uniquePhones, sharedPhones } = filterUniquelyOwnedPhones(
+          String(customer._id),
+          candidatePhones,
+          phoneOwnership,
+        );
+        sharedCustomerPhoneBlocked = sharedPhones.length > 0;
+        sharedCustomerPhonesCount = sharedPhones.length;
+        const sigmaIndex = await loadSigmaCustomerIndex();
+        linkedOfflineBills = summarizeUnambiguousBillsForPhones(sigmaIndex, uniquePhones).bills;
+        offlineLinkingAvailable = true;
+      }
     } catch (error) {
       console.warn(`Sigma Customer 360 unavailable (${error?.code || error?.name || "error"}).`);
     }
