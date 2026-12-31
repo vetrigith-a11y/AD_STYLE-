@@ -1,9 +1,9 @@
-import { Plus, Users } from "lucide-react";
+import { Plus, Repeat, Users } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Modal } from "../components/ui/overlays.jsx";
 import {
-  Button, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, Pagination, SearchInput, Select, StatusBadge, Table,
+  Badge, Button, EmptyState, ErrorState, Field, GlassCard, Input, PageHeader, Pagination, SearchInput, Select, StatusBadge, Table,
   TableSkeleton, Td, Textarea, Th, Tr,
 } from "../components/ui/primitives.jsx";
 import { Avatar } from "../components/layout/Sidebar.jsx";
@@ -18,7 +18,7 @@ const DEFAULTS = { search: "", status: "", segment: "", from: "", to: "", sort: 
 export function CustomerModal({ customer, onClose, onSaved }) {
   const toast = useToast();
   const isNew = !customer;
-  const [form, setForm] = useState({ name: customer?.name || "", email: customer?.email || "", phone: customer?.phone || "", notes: customer?.notes || "", status: customer?.status || "active" });
+  const [form, setForm] = useState({ name: customer?.name || "", email: customer?.email || "", phone: customer?.accountPhone ?? customer?.phone ?? "", notes: customer?.notes || "", status: customer?.status || "active" });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const set = (patch) => setForm((current) => ({ ...current, ...patch }));
@@ -75,14 +75,14 @@ export default function Customers() {
   return (
     <div>
       <PageHeader
-        title="Customers"
-        subtitle={data ? `${num(data.total)} customer${data.total === 1 ? "" : "s"}${filtered ? " match your filters" : ""}` : "Everyone who has shopped with you"}
+        title="Customer Management"
+        subtitle={data ? `${num(data.total)} customer${data.total === 1 ? "" : "s"}${filtered ? " match your filters" : ""} · search by name, mobile, email, order or bill no.` : "Search, view and manage customer details & purchase history"}
         actions={can("customers:write") && <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add customer</Button>}
       />
       <GlassCard className="p-4 sm:p-6">
         <div className="mb-5 space-y-3">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-            <SearchInput value={searchText} onChange={setSearchText} placeholder="Name, email or phone…" className="min-w-0 flex-1" />
+            <SearchInput value={searchText} onChange={setSearchText} placeholder="Search by Name, Mobile, Email or Order/Bill No. (e.g. ADS-1042, SIB-965)…" className="min-w-0 flex-1" />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:shrink-0">
               <Select value={filters.segment} onChange={(event) => setFilters({ segment: event.target.value })} aria-label="Segment" className="min-w-0 lg:w-44">
                 <option value="">All customers</option>
@@ -104,38 +104,63 @@ export default function Customers() {
               </Select>
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:max-w-md">
+          <div className="grid grid-cols-1 gap-3 sm:max-w-md sm:grid-cols-2">
             <Field label="Joined from" className="min-w-0"><Input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => setFilters({ from: event.target.value })} className="w-full min-w-0" /></Field>
             <Field label="to" className="min-w-0"><Input type="date" value={filters.to} min={filters.from || undefined} onChange={(event) => setFilters({ to: event.target.value })} className="w-full min-w-0" /></Field>
           </div>
         </div>
 
         {error ? <ErrorState error={error} onRetry={reload} /> : !data ? <TableSkeleton /> : data.items.length === 0 ? (
-          <EmptyState icon={Users} title={filtered ? "No customers match these filters" : "No customers yet"} description={filtered ? undefined : "Customers are added automatically when they place an order, or you can add them here."} />
+          <EmptyState icon={Users} title={filtered ? "No customers match these filters" : "No customers yet"} description={filtered ? "Try searching by mobile number, email, or order number (e.g. ADS-1042)." : "Customers are added automatically when they place an order, or you can add them here."} />
         ) : (
           <div className={loading ? "opacity-60 transition-opacity" : ""}>
-            <Table minWidth={860}>
-              <thead><tr><Th>Customer</Th><Th>Phone</Th><Th>Registered</Th><Th align="right">Orders</Th><Th align="right">Total spent</Th><Th>Last order</Th><Th>Status</Th></tr></thead>
+            <Table minWidth={920}>
+              <thead>
+                <tr>
+                  <Th>Customer</Th>
+                  <Th>Phone</Th>
+                  <Th>Registered</Th>
+                  <Th align="right">Online / Offline</Th>
+                  <Th align="right">Total spent</Th>
+                  <Th>Last order</Th>
+                  <Th>Status</Th>
+                </tr>
+              </thead>
               <tbody>
-                {data.items.map((customer) => (
-                  <Tr key={customer._id} onClick={() => navigate(`/customers/${customer._id}`)}>
-                    <Td>
-                      <div className="flex items-center gap-3">
-                        <Avatar user={customer} size="size-9" />
-                        <div className="min-w-0">
-                          <p className="max-w-52 truncate font-medium text-ink">{customer.name}</p>
-                          <p className="max-w-52 truncate text-xs text-ink-3">{customer.email}</p>
+                {data.items.map((customer) => {
+                  const isRepeat = customer.isRepeatCustomer || Number(customer.ordersCount || 0) >= 2;
+                  const onlineCount = Number(customer.onlineOrdersCount ?? customer.ordersCount ?? 0);
+                  const offlineCount = Number(customer.offlineBillsCount || 0);
+                  return (
+                    <Tr key={customer._id} onClick={() => navigate(`/customers/${customer._id}`)}>
+                      <Td>
+                        <div className="flex items-center gap-3">
+                          <Avatar user={customer} size="size-9" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <p className="max-w-44 truncate font-medium text-ink">{customer.name}</p>
+                              {isRepeat && (
+                                <Badge tone="gold" className="px-1.5 py-0 text-[9px]">
+                                  <Repeat className="size-2.5" /> Repeat
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="max-w-52 truncate text-xs text-ink-3">{customer.email}</p>
+                          </div>
                         </div>
-                      </div>
-                    </Td>
-                    <Td>{customer.phone || "—"}</Td>
-                    <Td className="whitespace-nowrap">{date(customer.createdAt)}</Td>
-                    <Td align="right" className="text-ink tabular-nums">{num(customer.ordersCount)}</Td>
-                    <Td align="right" className="font-semibold text-ink tabular-nums">{money(customer.totalSpent)}</Td>
-                    <Td className="whitespace-nowrap">{customer.lastOrderAt ? date(customer.lastOrderAt) : "—"}</Td>
-                    <Td><StatusBadge status={customer.status} /></Td>
-                  </Tr>
-                ))}
+                      </Td>
+                      <Td className="whitespace-nowrap">{customer.phone || <span className="text-ink-3">—</span>}</Td>
+                      <Td className="whitespace-nowrap text-xs">{date(customer.createdAt)}</Td>
+                      <Td align="right" className="whitespace-nowrap tabular-nums">
+                        <span className="font-semibold text-ink">{num(customer.ordersCount)}</span>
+                        <span className="ml-1.5 text-[11px] text-ink-3">({num(onlineCount)} / {num(offlineCount)})</span>
+                      </Td>
+                      <Td align="right" className="whitespace-nowrap font-semibold text-ink tabular-nums">{money(customer.totalSpent)}</Td>
+                      <Td className="whitespace-nowrap text-xs">{customer.lastOrderAt ? date(customer.lastOrderAt) : "—"}</Td>
+                      <Td><StatusBadge status={customer.status} /></Td>
+                    </Tr>
+                  );
+                })}
               </tbody>
             </Table>
             <Pagination {...data} onChange={(page) => setFilters({ page })} />
