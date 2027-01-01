@@ -133,7 +133,7 @@ export default function OfflineInvoice() {
               <p className="mt-1 text-xs text-[#5b554e]">
                 {store.gstin ? `Store GSTIN: ${store.gstin}` : "Store GSTIN: Configure in Admin → Settings"}
               </p>
-              <p className="text-[11px] text-[#7a736b]">Tax basis: GST-inclusive (Sigma InclusivePrice)</p>
+              <p className="text-[11px] text-[#7a736b]">GST included in price; detailed tax breakup unavailable</p>
             </div>
           </section>
 
@@ -206,8 +206,8 @@ export default function OfflineInvoice() {
                 <p className="mt-1 text-[#4a443e]">
                   {store.gstin ? <>Store GSTIN: <strong className="font-mono">{store.gstin}</strong></> : "Store GSTIN: Configure in Admin → Settings"}
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#6d665d]">
-                  Prices are recorded as GST-inclusive (`InclusivePrice`) in Sigma. Exact CGST/SGST rate breakup is not in the approved read-only columns (no tax figures invented).
+                <p className="mt-0.5 text-[11px] text-[#5b554e]">
+                  GST included in price; detailed tax breakup unavailable
                 </p>
                 <p className="mt-0.5 text-[11px] text-[#8a837a]">
                   Customer code &amp; address: outside approved 26-column Sigma scope.
