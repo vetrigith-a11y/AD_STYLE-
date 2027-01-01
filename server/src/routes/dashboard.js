@@ -72,34 +72,37 @@ function pctChange(current, previous) {
 
 router.get("/summary", asyncHandler(async (_req, res) => {
   if (!commerceSqlEnabled() && !offlineCloudCheckoutEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
-  const now = new Date();
-  const currentFrom = new Date(now.getTime() - 30 * DAY);
-  const previousFrom = new Date(now.getTime() - 60 * DAY);
-  let sqlSummary = null;
-  if (commerceSqlEnabled()) {
-    try {
-      sqlSummary = await customerCommerceSql.dashboardSummary({ currentFrom, previousFrom, now });
-    } catch (error) {
-      if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+  const payload = await cachedDashboard("summary", 15_000, 60_000, async () => {
+    const now = new Date();
+    const currentFrom = new Date(now.getTime() - 30 * DAY);
+    const previousFrom = new Date(now.getTime() - 60 * DAY);
+    let sqlSummary = null;
+    if (commerceSqlEnabled()) {
+      try {
+        sqlSummary = await customerCommerceSql.dashboardSummary({ currentFrom, previousFrom, now });
+      } catch (error) {
+        if (!offlineCloudCheckoutEnabled() || !isCommerceSqlUnavailable(error)) throw error;
+      }
     }
-  }
-  const summary = offlineCloudCheckoutEnabled()
-    ? mergeCloudIntoDashboardSummary({
-      sqlSummary,
-      unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from: previousFrom, to: now, includeCancelled: false }),
-      currentFrom,
-      previousFrom,
-      now,
-    })
-    : sqlSummary;
-  res.json({
-    periodDays: 30,
-    ...summary,
-    changes: {
-      revenue: pctChange(summary.orders.currentRevenue, summary.orders.previousRevenue),
-      orders: pctChange(summary.orders.currentOrders, summary.orders.previousOrders),
-    },
+    const summary = offlineCloudCheckoutEnabled()
+      ? mergeCloudIntoDashboardSummary({
+        sqlSummary,
+        unsyncedCloudOrders: await fetchUnsyncedCloudOrders({ from: previousFrom, to: now, includeCancelled: false }),
+        currentFrom,
+        previousFrom,
+        now,
+      })
+      : sqlSummary;
+    return {
+      periodDays: 30,
+      ...summary,
+      changes: {
+        revenue: pctChange(summary.orders.currentRevenue, summary.orders.previousRevenue),
+        orders: pctChange(summary.orders.currentOrders, summary.orders.previousOrders),
+      },
+    };
   });
+  res.json(payload);
 }));
 
 const RANGES = {
@@ -644,8 +647,11 @@ router.get("/monthly-breakdown", asyncHandler(async (_req, res) => {
 router.get("/low-stock", asyncHandler(async (req, res) => {
   if (!commerceSqlEnabled()) throw new HttpError(503, "SQL commerce is disabled.");
   const limit = Math.min(Number(req.query.limit) || 6, 30);
-  const result = await customerCommerceSql.listInventory({ stock: "attention", sort: "stock-asc", page: 1, limit });
-  res.json({ items: result.items });
+  const payload = await cachedDashboard(`low-stock:${limit}`, 20_000, 60_000, async () => {
+    const result = await customerCommerceSql.listInventory({ stock: "attention", sort: "stock-asc", page: 1, limit });
+    return { items: result.items };
+  });
+  res.json(payload);
 }));
 
 router.get("/overview", asyncHandler(async (_req, res) => {
