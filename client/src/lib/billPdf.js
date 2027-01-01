@@ -250,10 +250,10 @@ export function buildBillPdfBytes(bill, store = null) {
     { font: "F1", size: 7.8, color: [0.32, 0.29, 0.26] },
   );
   text(
-    isOffline ? "Tax basis: GST-inclusive (Sigma InclusivePrice)" : `Payment status: ${String(bill?.payment?.status || "paid").toUpperCase()}`,
+    isOffline ? "GST included in price; detailed tax breakup unavailable" : `Payment status: ${String(bill?.payment?.status || "paid").toUpperCase()}`,
     rightX + 11,
     y - 52,
-    { font: "F1", size: 7.5, color: [0.42, 0.39, 0.36] },
+    { font: "F1", size: 6.9, color: [0.42, 0.39, 0.36] },
   );
 
   y -= cardH + 16;
@@ -347,18 +347,18 @@ export function buildBillPdfBytes(bill, store = null) {
   );
   text(
     isOffline
-      ? "Prices recorded as GST-inclusive in Sigma."
+      ? "GST included in price; detailed tax breakup unavailable"
       : "Tax details as recorded on the website invoice.",
     MARGIN + 11,
     y - 104,
-    { font: "F1", size: 7.3, color: [0.42, 0.39, 0.36] },
+    { font: "F1", size: 7.1, color: [0.36, 0.33, 0.3] },
   );
   text(
     isOffline
-      ? "CGST/SGST rate breakup is not in approved read-only columns."
+      ? "Original Sigma totals & rounding preserved verbatim."
       : "Exact order totals preserved verbatim.",
     MARGIN + 11,
-    y - 114,
+    y - 115,
     { font: "F1", size: 6.9, color: [0.5, 0.47, 0.44] },
   );
   text(

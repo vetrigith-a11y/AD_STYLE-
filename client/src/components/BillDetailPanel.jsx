@@ -282,7 +282,7 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
         {isOffline && (
           <p className="border-t border-white/[0.06] pt-2 text-[10px] text-ink-3">
             {storeSettings?.gstin ? `Store GSTIN: ${storeSettings.gstin} · ` : ""}
-            GST-inclusive pricing (`InclusivePrice` in Sigma). Rate/CGST/SGST breakup not in approved read-only columns.
+            GST included in price; detailed tax breakup unavailable
           </p>
         )}
       </div>
