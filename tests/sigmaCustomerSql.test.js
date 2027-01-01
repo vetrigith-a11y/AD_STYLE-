@@ -14,10 +14,14 @@ import {
   SIGMA_CUSTOMER_BILLS_SQL,
   classifySigmaCustomerBills,
   clearSigmaCustomerCache,
+  discountPercentFor,
   findUnambiguousPhonesByBillSearch,
+  getAdminCustomerForBill,
   getSigmaCustomerDirectorySummary,
+  getSigmaCustomerProfile,
   getUnambiguousBillsForPhones,
   isBillLoyaltyEligible,
+  searchSigmaCustomerProfiles,
   summarizeUnambiguousBillsForPhones,
 } from "../server/src/services/sigmaCustomerDirectory.js";
 import { sqlHealthBreakers } from "../server/src/services/sqlHealthBreaker.js";
@@ -232,5 +236,62 @@ describe("sigmaCustomerDirectory conservative classification & PII masking", () 
     assert.equal(b.commerceSql.snapshot().state, "CLOSED");
     assert.equal(b.sigmaSql.snapshot().state, "CLOSED");
     b.sigmaCustomerSql.reset();
+  });
+
+  it("enriches admin bill lookups and paginated Customer 360 profiles without inventing missing fields", async () => {
+    clearSigmaCustomerCache();
+    const opts = { query: async () => sampleRows, force: true };
+
+    assert.equal(discountPercentFor(4417, 200), 4.53);
+    assert.equal(discountPercentFor(1000, 0), 0);
+    assert.equal(discountPercentFor(0, 100), 0);
+
+    // Regular repeat customer bill
+    const reg = await getAdminCustomerForBill("SIB-965", opts);
+    assert.equal(reg.name, "Customer Alpha");
+    assert.equal(reg.phone, "9840111111");
+    assert.equal(reg.customerType, "Regular Customer");
+    assert.equal(reg.customerCode, null);
+    assert.equal(reg.address, null);
+    assert.deepEqual(reg.missingApprovedFields, ["customerCode", "address"]);
+    assert.equal(reg.linked, true);
+    assert.match(reg.profileKey, /^sc-[a-f0-9]{16}$/);
+
+    // Genuine walk-in bill (no invented customer association!)
+    const walkIn = await getAdminCustomerForBill("SIB-940", { query: async () => sampleRows });
+    assert.equal(walkIn.name, "Walk-in Customer");
+    assert.equal(walkIn.phone, "");
+    assert.equal(walkIn.customerType, "Walk-in Customer");
+    assert.equal(walkIn.linked, false);
+    assert.equal(walkIn.profileKey, null);
+
+    // Paginated search by name, mobile, and bill number
+    const byName = await searchSigmaCustomerProfiles({ search: "alpha", page: 1, limit: 10 }, { query: async () => sampleRows });
+    assert.equal(byName.total, 1);
+    assert.equal(byName.items[0].totalBills, 2);
+    assert.equal(byName.items[0].totalDiscounts, 200);
+
+    const byBill = await searchSigmaCustomerProfiles({ search: "SIB-965", page: 1, limit: 10 }, { query: async () => sampleRows });
+    assert.equal(byBill.total, 1);
+    assert.equal(byBill.items[0].phone, "9840111111");
+
+    const regularOnly = await searchSigmaCustomerProfiles({ filter: "regular", page: 1, limit: 1 }, { query: async () => sampleRows });
+    assert.equal(regularOnly.total, 1);
+    assert.equal(regularOnly.pages, 1);
+
+    // Paginated profile detail with discount history
+    const profile = await getSigmaCustomerProfile(reg.profileKey, { page: 1, limit: 1 }, { query: async () => sampleRows });
+    assert.equal(profile.customer.name, "Customer Alpha");
+    assert.equal(profile.customer.customerCode, null);
+    assert.equal(profile.summary.totalBills, 2);
+    assert.equal(profile.summary.totalSpent, 5217);
+    assert.equal(profile.summary.totalDiscounts, 200);
+    assert.equal(profile.bills.items.length, 1);
+    assert.equal(profile.bills.pages, 2);
+    assert.equal(profile.discountHistory.length, 1);
+    assert.equal(profile.discountHistory[0].discountPercent, 4.53);
+
+    // Invalid key fails closed cleanly
+    assert.equal(await getSigmaCustomerProfile("not-valid", {}, { query: async () => sampleRows }), null);
   });
 });

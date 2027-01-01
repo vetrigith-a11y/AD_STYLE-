@@ -22,7 +22,9 @@ import { sigmaCustomer360Enabled } from "../config/sigmaCustomerSql.js";
 import {
   findUnambiguousPhonesByBillSearch,
   getSigmaCustomerDirectorySummary,
+  getSigmaCustomerProfile,
   loadSigmaCustomerIndex,
+  searchSigmaCustomerProfiles,
   summarizeUnambiguousBillsForPhones,
 } from "../services/sigmaCustomerDirectory.js";
 import { normalizeIndianPhone } from "../utils/phone.js";
@@ -431,6 +433,42 @@ router.get("/sigma-directory", asyncHandler(async (_req, res) => {
   }
   const summary = await getSigmaCustomerDirectorySummary();
   return res.json({ enabled: true, ...summary });
+}));
+
+const sigmaProfilesQuery = z.object({
+  search: z.string().trim().max(80).optional().default(""),
+  sort: z.enum(["recent", "spent-desc", "bills-desc", "name"]).optional().default("recent"),
+  filter: z.enum(["all", "regular", "auto", "review"]).optional().default("all"),
+  page: z.coerce.number().int().min(1).max(100000).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(15),
+}).passthrough();
+
+router.get("/sigma-profiles", validate(sigmaProfilesQuery, "query"), asyncHandler(async (req, res) => {
+  if (!sigmaCustomer360Enabled()) {
+    return res.status(503).json({
+      error: "Sigma Customer 360 read-only integration is disabled (SIGMA_CUSTOMER_360_ENABLED=NO).",
+      enabled: false,
+    });
+  }
+  const result = await searchSigmaCustomerProfiles(req.q);
+  return res.json({ enabled: true, ...result });
+}));
+
+const sigmaProfileBillsQuery = z.object({
+  page: z.coerce.number().int().min(1).max(100000).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(15),
+}).passthrough();
+
+router.get("/sigma-profiles/:key", validate(sigmaProfileBillsQuery, "query"), asyncHandler(async (req, res) => {
+  if (!sigmaCustomer360Enabled()) {
+    return res.status(503).json({
+      error: "Sigma Customer 360 read-only integration is disabled (SIGMA_CUSTOMER_360_ENABLED=NO).",
+      enabled: false,
+    });
+  }
+  const profile = await getSigmaCustomerProfile(req.params.key, req.q);
+  if (!profile) throw notFound("Shop customer");
+  return res.json({ enabled: true, ...profile });
 }));
 
 router.get("/:id", asyncHandler(async (req, res) => {

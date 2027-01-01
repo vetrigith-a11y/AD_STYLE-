@@ -9,6 +9,8 @@ import { z } from "zod";
 import { can } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
+import { sigmaCustomer360Enabled } from "../config/sigmaCustomerSql.js";
+import { discountPercentFor, loadSigmaCustomerIndex } from "../services/sigmaCustomerDirectory.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import * as sigma from "../services/sigma.js";
 import * as offlineSales from "../services/sigmaOfflineSales.js";
@@ -350,7 +352,31 @@ const billsQuery = z.object({
 router.get("/bills", validate(billsQuery, "query"), sigmaRoute(async (req, res) => {
   const { search, from, to, sort, page, limit } = req.q;
   if (from && to && from > to) throw badRequest("The start date must be on or before the end date.");
-  res.json(await offlineSales.offlineListBills({ search, from, to, sort, page, limit }));
+  const result = await offlineSales.offlineListBills({ search, from, to, sort, page, limit });
+  if (sigmaCustomer360Enabled() && result.items?.length) {
+    try {
+      const index = await loadSigmaCustomerIndex();
+      result.items = result.items.map((item) => {
+        const meta = index.adminBillsByNo?.get(item.billNo);
+        const discountPercent = discountPercentFor(item.gross, item.discounts);
+        if (!meta) return { ...item, discountPercent };
+        return {
+          ...item,
+          discountPercent,
+          customerLabel: meta.name,
+          customerPhone: meta.phone,
+          customerType: meta.customerType,
+          customerLinked: meta.linked,
+          matchStatus: meta.matchStatus,
+          profileKey: meta.profileKey,
+        };
+      });
+      result.customerFieldsEnabled = true;
+    } catch (error) {
+      console.warn(`Sigma Customer 360 enrichment unavailable (${error?.code || error?.name || "error"}).`);
+    }
+  }
+  res.json(result);
 }));
 
 router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
@@ -358,7 +384,26 @@ router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
   if (!billNo || billNo !== billNo.trim() || billNo.length > 40) throw notFound("Offline bill");
   const bill = await offlineSales.offlineBillDetail(billNo);
   if (!bill) throw notFound("Offline bill");
-  res.json({ bill });
+  const originalAmount = Number(bill.subtotal || 0);
+  const discountTotal = Number(bill.discounts?.total || 0);
+  const enriched = {
+    ...bill,
+    originalAmount,
+    discountPercent: discountPercentFor(originalAmount, discountTotal),
+  };
+  if (sigmaCustomer360Enabled()) {
+    try {
+      const index = await loadSigmaCustomerIndex();
+      const customer = index.adminBillsByNo?.get(bill.billNo);
+      if (customer) {
+        enriched.customer = customer;
+        enriched.customerFieldsEnabled = true;
+      }
+    } catch (error) {
+      console.warn(`Sigma Customer 360 detail unavailable (${error?.code || error?.name || "error"}).`);
+    }
+  }
+  res.json({ bill: enriched });
 }));
 
 /* Manual bill-to-customer linking stays disabled until sql/migrations/006-offline-bill-links.sql is approved & applied (never writes to Sigma). */
