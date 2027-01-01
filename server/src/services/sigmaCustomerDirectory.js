@@ -348,24 +348,35 @@ export function clearSigmaCustomerCache() {
 export async function loadSigmaCustomerIndex({
   query = readCustomerQuery,
   freshMs = 60_000,
+  staleMs = 5 * 60_000,
   force = false,
 } = {}) {
-  if (!force && cacheData && Date.now() - cacheAt < freshMs) return cacheData;
-  if (!force && inFlight) return inFlight;
+  const age = cacheData ? Date.now() - cacheAt : Infinity;
+  if (!force && cacheData && age < freshMs) return cacheData;
 
-  const pending = query(SIGMA_CUSTOMER_BILLS_SQL)
-    .then((rows) => {
-      const indexed = classifySigmaCustomerBills(rows || []);
-      cacheData = indexed;
-      cacheAt = Date.now();
-      return indexed;
-    })
-    .finally(() => {
-      if (inFlight === pending) inFlight = null;
-    });
+  const refresh = () => {
+    if (!force && inFlight) return inFlight;
+    const pending = query(SIGMA_CUSTOMER_BILLS_SQL)
+      .then((rows) => {
+        const indexed = classifySigmaCustomerBills(rows || []);
+        cacheData = indexed;
+        cacheAt = Date.now();
+        return indexed;
+      })
+      .finally(() => {
+        if (inFlight === pending) inFlight = null;
+      });
+    inFlight = pending;
+    return pending;
+  };
 
-  inFlight = pending;
-  return pending;
+  // Serve stale cached index immediately while refreshing silently in the background (avoids blocking clicks).
+  if (!force && cacheData && age < staleMs) {
+    refresh().catch(() => {});
+    return cacheData;
+  }
+
+  return refresh();
 }
 
 /**

@@ -339,7 +339,43 @@ router.get("/sales/top-products", validate(salesRangeQuery.extend({
   });
 }));
 
-/* ---------- read-only Sigma offline shop bills list & itemized detail (ZERO PII) ---------- */
+/* ---------- read-only Sigma offline shop bills list & itemized detail ---------- */
+const MAX_SIGMA_CACHE = 200;
+function createSwrCache({ freshMs, staleMs }) {
+  const store = new Map();
+  const inflight = new Map();
+  const set = (key, data) => {
+    if (store.size >= MAX_SIGMA_CACHE) {
+      const oldest = store.keys().next().value;
+      if (oldest !== undefined) store.delete(oldest);
+    }
+    store.set(key, { data, at: Date.now() });
+  };
+  return (key, loader) => {
+    const hit = store.get(key);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (hit && age < freshMs) return Promise.resolve(hit.data);
+    const run = () => {
+      if (inflight.has(key)) return inflight.get(key);
+      const p = Promise.resolve().then(loader).then((data) => {
+        if (data !== null && data !== undefined) set(key, data);
+        return data;
+      }).finally(() => {
+        inflight.delete(key);
+      });
+      inflight.set(key, p);
+      return p;
+    };
+    if (hit && age < staleMs) {
+      run().catch(() => {});
+      return Promise.resolve(hit.data);
+    }
+    return run();
+  };
+}
+const billsListSwr = createSwrCache({ freshMs: 20_000, staleMs: 90_000 });
+const billDetailSwr = createSwrCache({ freshMs: 120_000, staleMs: 600_000 });
+
 const billsQuery = z.object({
   search: z.string().max(40).optional().default(""),
   from: ymd.optional(),
@@ -352,13 +388,23 @@ const billsQuery = z.object({
 router.get("/bills", validate(billsQuery, "query"), sigmaRoute(async (req, res) => {
   const { search, from, to, sort, page, limit } = req.q;
   if (from && to && from > to) throw badRequest("The start date must be on or before the end date.");
-  const result = await offlineSales.offlineListBills({ search, from, to, sort, page, limit });
-  if (sigmaCustomer360Enabled() && result.items?.length) {
-    try {
-      const index = await loadSigmaCustomerIndex();
-      result.items = result.items.map((item) => {
-        const meta = index.adminBillsByNo?.get(item.billNo);
+  const customerEnabled = sigmaCustomer360Enabled();
+  const cacheKey = JSON.stringify({ search, from, to, sort, page, limit, customerEnabled });
+  const result = await billsListSwr(cacheKey, async () => {
+    // Run Sigma bill list and Customer 360 index load in parallel to eliminate a sequential Tailscale round-trip.
+    const [bills, index] = await Promise.all([
+      offlineSales.offlineListBills({ search, from, to, sort, page, limit }),
+      customerEnabled
+        ? loadSigmaCustomerIndex().catch((error) => {
+          console.warn(`Sigma Customer 360 enrichment unavailable (${error?.code || error?.name || "error"}).`);
+          return null;
+        })
+        : Promise.resolve(null),
+    ]);
+    if (customerEnabled && bills.items?.length) {
+      bills.items = bills.items.map((item) => {
         const discountPercent = discountPercentFor(item.gross, item.discounts);
+        const meta = index?.adminBillsByNo?.get(item.billNo);
         if (!meta) return { ...item, discountPercent };
         return {
           ...item,
@@ -371,38 +417,44 @@ router.get("/bills", validate(billsQuery, "query"), sigmaRoute(async (req, res) 
           profileKey: meta.profileKey,
         };
       });
-      result.customerFieldsEnabled = true;
-    } catch (error) {
-      console.warn(`Sigma Customer 360 enrichment unavailable (${error?.code || error?.name || "error"}).`);
+      if (index) bills.customerFieldsEnabled = true;
     }
-  }
+    return bills;
+  });
   res.json(result);
 }));
 
 router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
   const billNo = req.params.billNo;
   if (!billNo || billNo !== billNo.trim() || billNo.length > 40) throw notFound("Offline bill");
-  const bill = await offlineSales.offlineBillDetail(billNo);
-  if (!bill) throw notFound("Offline bill");
-  const originalAmount = Number(bill.subtotal || 0);
-  const discountTotal = Number(bill.discounts?.total || 0);
-  const enriched = {
-    ...bill,
-    originalAmount,
-    discountPercent: discountPercentFor(originalAmount, discountTotal),
-  };
-  if (sigmaCustomer360Enabled()) {
-    try {
-      const index = await loadSigmaCustomerIndex();
-      const customer = index.adminBillsByNo?.get(bill.billNo);
-      if (customer) {
-        enriched.customer = customer;
-        enriched.customerFieldsEnabled = true;
-      }
-    } catch (error) {
-      console.warn(`Sigma Customer 360 detail unavailable (${error?.code || error?.name || "error"}).`);
+  const customerEnabled = sigmaCustomer360Enabled();
+  const enriched = await billDetailSwr(`${customerEnabled ? "c1" : "c0"}:${billNo}`, async () => {
+    // Run itemized bill fetch and Customer 360 lookup in parallel.
+    const [bill, index] = await Promise.all([
+      offlineSales.offlineBillDetail(billNo),
+      customerEnabled
+        ? loadSigmaCustomerIndex().catch((error) => {
+          console.warn(`Sigma Customer 360 detail unavailable (${error?.code || error?.name || "error"}).`);
+          return null;
+        })
+        : Promise.resolve(null),
+    ]);
+    if (!bill) return null;
+    const originalAmount = Number(bill.subtotal || 0);
+    const discountTotal = Number(bill.discounts?.total || 0);
+    const out = {
+      ...bill,
+      originalAmount,
+      discountPercent: discountPercentFor(originalAmount, discountTotal),
+    };
+    const customer = index?.adminBillsByNo?.get(bill.billNo);
+    if (customer) {
+      out.customer = customer;
+      out.customerFieldsEnabled = true;
     }
-  }
+    return out;
+  });
+  if (!enriched) throw notFound("Offline bill");
   res.json({ bill: enriched });
 }));
 
