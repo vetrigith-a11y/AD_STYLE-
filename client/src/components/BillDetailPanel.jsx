@@ -2,8 +2,9 @@ import { ArrowUpRight, CreditCard, Download, Globe, Info, Printer, ReceiptText, 
 import { Link } from "react-router-dom";
 import { ChannelBadge } from "./sigmaWidgets.jsx";
 import { Badge, Button, EmptyState, ErrorState, GlassCard, IconButton, Skeleton, StatusBadge, cx } from "./ui/primitives.jsx";
-import { downloadBillPdf } from "../lib/billPdf.js";
+import { cleanCustomerName, downloadBillPdf } from "../lib/billPdf.js";
 import { dateTime, moneyExact, num, PAYMENT_METHOD_LABELS, titleCase } from "../lib/format.js";
+import { useApi } from "../lib/hooks.js";
 
 function SummaryLine({ label, value, tone, strong }) {
   return (
@@ -28,6 +29,8 @@ function SummaryLine({ label, value, tone, strong }) {
  * Zero customer PII is shown for Phase 1 offline bills.
  */
 export function BillDetailContent({ bill, loading, error, onRetry, onClose, compact = false }) {
+  const { data: settingsData } = useApi("/settings");
+  const storeSettings = settingsData?.settings || null;
   if (error) {
     return (
       <div className="p-2">
@@ -82,7 +85,7 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
   const offlineCustomer = isOffline ? (bill.customer || {}) : null;
   const offlineCustomerLoaded = isOffline && Boolean(bill.customerFieldsEnabled || offlineCustomer?.customerType);
   const offlineCustomerName = isOffline
-    ? (offlineCustomer?.name || bill.customerLabel || "Walk-in Customer")
+    ? cleanCustomerName(offlineCustomer?.name || bill.customerLabel, "Walk-in Customer")
     : "";
   const offlineCustomerPhone = isOffline ? (offlineCustomer?.phone || "") : "";
   const offlineCustomerType = isOffline
@@ -276,6 +279,12 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
             Invoice amount: {moneyExact(bill.invoiceAmount)} (rounding delta {moneyExact(bill.roundingDelta)}).
           </p>
         )}
+        {isOffline && (
+          <p className="border-t border-white/[0.06] pt-2 text-[10px] text-ink-3">
+            {storeSettings?.gstin ? `Store GSTIN: ${storeSettings.gstin} · ` : ""}
+            GST-inclusive pricing (`InclusivePrice` in Sigma). Rate/CGST/SGST breakup not in approved read-only columns.
+          </p>
+        )}
       </div>
 
       {/* Coupon used (online orders) */}
@@ -302,7 +311,7 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
       {/* Footer actions */}
       {!isOffline ? (
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <Button variant="ghost" size="sm" icon={Download} onClick={() => downloadBillPdf(bill)}>
+          <Button variant="ghost" size="sm" icon={Download} onClick={() => downloadBillPdf(bill, storeSettings)}>
             Download PDF
           </Button>
           <Link to={`/orders/${bill._id}/invoice`}>
@@ -323,7 +332,7 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
             <Link to={`/orders/offline/${encodeURIComponent(bill.billNo)}/invoice`}>
               <Button variant="ghost" size="sm" icon={Printer}>Print</Button>
             </Link>
-            <Button variant="primary" size="sm" icon={Download} onClick={() => downloadBillPdf(bill)}>
+            <Button variant="primary" size="sm" icon={Download} onClick={() => downloadBillPdf(bill, storeSettings)}>
               Download Bill (PDF)
             </Button>
           </div>
