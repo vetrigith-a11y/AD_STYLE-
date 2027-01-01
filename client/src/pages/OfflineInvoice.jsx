@@ -44,6 +44,9 @@ export default function OfflineInvoice() {
   const customerName = cleanCustomerName(customer.name || bill.customerLabel, "Walk-in Customer");
   const customerType = customer.customerType || (customer.linked ? "Shop Customer" : "Walk-in Customer");
   const paymentMethods = bill.payments?.methods || [];
+  const gst = bill.gst?.available ? bill.gst : null;
+  const gstSlabs = Array.isArray(gst?.slabs) ? gst.slabs : [];
+  const fmtPct = (v) => (Number.isInteger(Number(v)) ? `${v}%` : `${Number(v).toFixed(1)}%`);
 
   return (
     <div className="min-h-dvh bg-[#f3f1ee] px-4 py-6 text-[#1b1917] sm:py-8 print:bg-white print:p-0">
@@ -133,7 +136,11 @@ export default function OfflineInvoice() {
               <p className="mt-1 text-xs text-[#5b554e]">
                 {store.gstin ? `Store GSTIN: ${store.gstin}` : "Store GSTIN: Configure in Admin → Settings"}
               </p>
-              <p className="text-[11px] text-[#7a736b]">GST included in price; detailed tax breakup unavailable</p>
+              <p className="text-[11px] text-[#7a736b]">
+                {gst ? (
+                  <>Tax Type: <strong className="text-[#141210]">{gst.taxType}</strong> · Total GST: <strong className="text-emerald-700 tabular-nums">{moneyExact(gst.gstAmount)}</strong></>
+                ) : "GST included in price; detailed tax breakup unavailable"}
+              </p>
             </div>
           </section>
 
@@ -144,7 +151,8 @@ export default function OfflineInvoice() {
                 <tr className="bg-[#1b1917] text-[10px] font-bold tracking-widest text-white uppercase">
                   <th className="px-3 py-2.5">#</th>
                   <th className="px-3 py-2.5">Product Description</th>
-                  <th className="px-3 py-2.5">Code</th>
+                  <th className="px-3 py-2.5">Code / HSN</th>
+                  <th className="px-3 py-2.5 text-right">GST</th>
                   <th className="px-3 py-2.5 text-right">Qty</th>
                   <th className="px-3 py-2.5 text-right">Rate</th>
                   <th className="px-3 py-2.5 text-right">Total</th>
@@ -152,7 +160,7 @@ export default function OfflineInvoice() {
               </thead>
               <tbody className="divide-y divide-[#f0ece6]">
                 {items.length === 0 ? (
-                  <tr><td colSpan={6} className="px-3 py-6 text-center text-xs text-[#7a736b]">No line items recorded on this bill.</td></tr>
+                  <tr><td colSpan={7} className="px-3 py-6 text-center text-xs text-[#7a736b]">No line items recorded on this bill.</td></tr>
                 ) : items.map((item, idx) => (
                   <tr key={`${item.aid || item.sku || idx}-${idx}`} className={idx % 2 === 1 ? "bg-[#faf8f6]" : ""}>
                     <td className="px-3 py-2.5 text-xs text-[#7a736b] tabular-nums">{item.lineNo || idx + 1}</td>
@@ -164,7 +172,18 @@ export default function OfflineInvoice() {
                         <p className="text-xs text-[#7a736b]">{[item.size ? `Size ${item.size}` : "", item.colour].filter(Boolean).join(" · ")}</p>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-xs text-[#5b554e]">{item.sku || item.productId || "—"}</td>
+                    <td className="px-3 py-2.5 font-mono text-xs text-[#5b554e]">
+                      <p>{item.sku || item.productId || "—"}</p>
+                      {(item.hsnCode || item.tax?.hsnCode) && <p className="font-sans text-[10px] text-[#8a837a]">HSN {item.hsnCode || item.tax.hsnCode}</p>}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs tabular-nums">
+                      {item.tax?.gstPercent > 0 ? (
+                        <>
+                          <p className="font-semibold text-emerald-700">{fmtPct(item.tax.gstPercent)}</p>
+                          <p className="text-[10px] text-[#7a736b]">{moneyExact(item.tax.gstAmount)}</p>
+                        </>
+                      ) : "—"}
+                    </td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{num(item.quantity)}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{moneyExact(item.unitPrice)}</td>
                     <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${item.type === "return" ? "text-red-700" : "text-[#141210]"}`}>
@@ -202,14 +221,61 @@ export default function OfflineInvoice() {
                 )}
               </div>
               <div className="border-t border-[#e5dfd8] pt-2.5">
-                <p className="text-[10px] font-bold tracking-widest text-[#141210] uppercase">GST &amp; Tax Details</p>
-                <p className="mt-1 text-[#4a443e]">
-                  {store.gstin ? <>Store GSTIN: <strong className="font-mono">{store.gstin}</strong></> : "Store GSTIN: Configure in Admin → Settings"}
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#5b554e]">
-                  GST included in price; detailed tax breakup unavailable
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#8a837a]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold tracking-widest text-[#141210] uppercase">GST &amp; Tax Details</p>
+                  {store.gstin && <span className="font-mono text-[10px] font-medium text-[#5b554e]">GSTIN: {store.gstin}</span>}
+                </div>
+                {gst ? (
+                  <div className="mt-2 overflow-hidden rounded-lg border border-[#e5dfd8] bg-white">
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="bg-[#f2ede7] text-[9.5px] font-bold tracking-wider text-[#5b554e] uppercase">
+                          <th className="px-2 py-1.5 text-left">Rate</th>
+                          <th className="px-2 py-1.5 text-right">Taxable</th>
+                          <th className="px-2 py-1.5 text-right">CGST</th>
+                          <th className="px-2 py-1.5 text-right">SGST</th>
+                          <th className="px-2 py-1.5 text-right">Total GST</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#f0ece6]">
+                        {gstSlabs.map((s) => (
+                          <tr key={`${s.gstPercent}-${s.cgstPercent}-${s.sgstPercent}`}>
+                            <td className="px-2 py-1 font-semibold text-[#141210]">GST {fmtPct(s.gstPercent)}</td>
+                            <td className="px-2 py-1 text-right tabular-nums">{moneyExact(s.taxableValue)}</td>
+                            <td className="px-2 py-1 text-right tabular-nums">{moneyExact(s.cgstAmount)}</td>
+                            <td className="px-2 py-1 text-right tabular-nums">{moneyExact(s.sgstAmount)}</td>
+                            <td className="px-2 py-1 text-right font-semibold tabular-nums">{moneyExact(s.gstAmount)}</td>
+                          </tr>
+                        ))}
+                        <tr className="border-t border-[#d8d0c7] bg-[#faf8f6] font-bold text-[#141210]">
+                          <td className="px-2 py-1.5">Sigma Total</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{moneyExact(gst.taxableValue)}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{moneyExact(gst.cgstAmount)}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{moneyExact(gst.sgstAmount)}</td>
+                          <td className="px-2 py-1.5 text-right text-emerald-700 tabular-nums">{moneyExact(gst.gstAmount)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    {gst.returnGstAmount !== 0 && (
+                      <p className="border-t border-[#f0ece6] bg-red-50 px-2 py-1 text-[10px] text-red-700">
+                        Return GST adjustment: {moneyExact(gst.returnGstAmount)} (CGST {moneyExact(gst.returnCgstAmount)}, SGST {moneyExact(gst.returnSgstAmount)})
+                      </p>
+                    )}
+                    {Math.abs((gst.cgstAmount + gst.sgstAmount) - gst.gstAmount) >= 0.005 && (
+                      <p className="border-t border-[#f0ece6] px-2 py-1 text-[10px] text-[#7a736b]">
+                        Note: Exact Sigma rounding shown verbatim (CGST + SGST = {moneyExact(gst.cgstAmount + gst.sgstAmount)}, header GST = {moneyExact(gst.gstAmount)}).
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <p className="mt-1 text-[#4a443e]">
+                      {store.gstin ? <>Store GSTIN: <strong className="font-mono">{store.gstin}</strong></> : "Store GSTIN: Configure in Admin → Settings"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#5b554e]">GST included in price; detailed tax breakup unavailable</p>
+                  </>
+                )}
+                <p className="mt-1.5 text-[10.5px] text-[#8a837a]">
                   Customer code &amp; address: outside approved 26-column Sigma scope.
                 </p>
               </div>
@@ -217,6 +283,15 @@ export default function OfflineInvoice() {
 
             <div className="flex flex-col justify-between overflow-hidden rounded-xl border border-[#e0d9d1]">
               <dl className="space-y-1.5 p-4 text-sm">
+                {gst && gst.taxableValue > 0 && (
+                  <div className="flex justify-between text-xs text-[#6d665d]"><dt>Taxable Value</dt><dd className="tabular-nums">{moneyExact(gst.taxableValue)}</dd></div>
+                )}
+                {gst && (
+                  <div className="flex justify-between text-xs text-[#5b554e]">
+                    <dt>CGST + SGST</dt>
+                    <dd className="tabular-nums">{moneyExact(gst.cgstAmount)} + {moneyExact(gst.sgstAmount)} = <strong>{moneyExact(gst.gstAmount)}</strong></dd>
+                  </div>
+                )}
                 {discountTotal > 0 && (
                   <div className="flex justify-between text-xs text-[#7a736b]"><dt>Original Amount</dt><dd className="tabular-nums">{moneyExact(subtotal)}</dd></div>
                 )}
