@@ -28,6 +28,8 @@ import {
   summarizeUnambiguousBillsForPhones,
 } from "../services/sigmaCustomerDirectory.js";
 import { normalizeIndianPhone } from "../utils/phone.js";
+import { getCustomerProfitAnalytics } from "../services/sigmaProfitAnalytics.js";
+import { isSigmaUnavailable } from "../services/sigma.js";
 
 const router = Router();
 
@@ -469,6 +471,30 @@ router.get("/sigma-profiles/:key", validate(sigmaProfileBillsQuery, "query"), as
   const profile = await getSigmaCustomerProfile(req.params.key, req.q);
   if (!profile) throw notFound("Shop customer");
   return res.json({ enabled: true, ...profile });
+}));
+
+router.get("/sigma-profiles/:key/profit", can("reports:read"), asyncHandler(async (req, res) => {
+  if (!sigmaCustomer360Enabled()) {
+    return res.status(503).json({
+      error: "Sigma Customer 360 read-only integration is disabled (SIGMA_CUSTOMER_360_ENABLED=NO).",
+      enabled: false,
+    });
+  }
+  const profile = await getSigmaCustomerProfile(req.params.key, { page: 1, limit: 100 });
+  if (!profile) throw notFound("Shop customer");
+  // Fetch ALL bill numbers for this customer (up to 500) from the verified 26-column directory index.
+  const index = await loadSigmaCustomerIndex();
+  const fullProfile = index.adminProfilesByKey?.get(String(req.params.key || "").trim().toLowerCase());
+  const billNos = (fullProfile?.bills || profile.bills.items).map((b) => b.billNo).filter(Boolean);
+  try {
+    const analytics = await getCustomerProfitAnalytics(billNos);
+    return res.json({ enabled: true, customerKey: profile.customer.key, ...analytics });
+  } catch (error) {
+    if (isSigmaUnavailable(error)) {
+      return res.status(503).json({ error: "Sigma profit analytics unavailable. Try again shortly.", sigma: "unavailable" });
+    }
+    throw error;
+  }
 }));
 
 router.get("/:id", asyncHandler(async (req, res) => {
