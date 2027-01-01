@@ -26,6 +26,7 @@ const Reviews = lazy(() => import("./pages/Reviews.jsx"));
 const Reports = lazy(() => import("./pages/Reports.jsx"));
 const Settings = lazy(() => import("./pages/Settings.jsx"));
 const SigmaProducts = lazy(() => import("./pages/SigmaProducts.jsx"));
+const ProductIntelligence = lazy(() => import("./pages/ProductIntelligence.jsx"));
 const WebsiteProducts = lazy(() => import("./pages/WebsiteProducts.jsx"));
 const NotFound = lazy(() => import("./pages/NotFound.jsx"));
 
@@ -83,6 +84,7 @@ export default function App() {
         <Route path="customers/:id" element={page(CustomerDetail)} />
         <Route path="inventory" element={page(Inventory)} />
         <Route path="sigma" element={page(SigmaProducts)} />
+        <Route path="product-intelligence" element={page(ProductIntelligence, "reports:read")} />
         <Route path="website" element={page(WebsiteProducts)} />
         <Route path="analytics" element={page(Analytics)} />
         <Route path="coupons" element={page(Coupons)} />

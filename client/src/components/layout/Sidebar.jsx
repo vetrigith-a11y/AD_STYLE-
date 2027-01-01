@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart3, Boxes, ChevronsLeft, Database, FileBarChart, Globe, Image, LayoutDashboard, LogOut, MessageSquareQuote,
-  Settings, Shirt, ShoppingBag, Tags, TicketPercent, Users, X,
+  Settings, Shirt, ShoppingBag, Tags, TicketPercent, TrendingUp, Users, X,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../../lib/auth.jsx";
@@ -17,6 +17,7 @@ export const NAV = [
   { to: "/customers", label: "Customers", icon: Users },
   { to: "/inventory", label: "Inventory", icon: Boxes },
   { to: "/sigma", label: "Products & Stock", icon: Database },
+  { to: "/product-intelligence", label: "Product Intelligence", icon: TrendingUp, permission: "reports:read" },
   { to: "/website", label: "Website", icon: Globe },
   { to: "/analytics", label: "Sales Analytics", icon: BarChart3 },
   { to: "/coupons", label: "Coupons & Offers", icon: TicketPercent },
