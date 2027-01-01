@@ -101,6 +101,9 @@ class MockPool {
     if (/SELECT Status, PaymentStatus\s+FROM dbo\.Orders WITH/.test(statement)) {
       return { recordset: this.orderRows.slice(0, 1).map((row) => ({ Status: row.Status, PaymentStatus: row.PaymentStatus })) };
     }
+    if (/SELECT TOP \(1\) 1 AS HasDue\s+FROM dbo\.OrderReservations/.test(statement)) {
+      return { recordset: this.expiredReservationRows.length ? [{ HasDue: 1 }] : [] };
+    }
     if (/UPDATE r\s+SET ReservationState = N'expired'/.test(statement)) {
       return { recordset: [...this.expiredReservationRows] };
     }
@@ -903,6 +906,17 @@ describe("commerce repositories", () => {
 
     assert.equal(pool.transactions[0].committed, false);
     assert.equal(pool.transactions[0].rolledBack, true);
+  });
+
+  it("skips opening a SERIALIZABLE expiry transaction when no reservations are due", async () => {
+    const { pool, repositories } = setup();
+    pool.expiredReservationRows = [];
+
+    const count = await repositories.reservations.expireDue(new Date("2026-01-02T00:00:00Z"));
+
+    assert.equal(count, 0);
+    assert.equal(pool.transactions.length, 0);
+    assert.equal(pool.calls.some((call) => /UPDATE r\s+SET ReservationState = N'expired'/.test(call.statement)), false);
   });
 
   it("allocates unpaid checkout expiry only for pending orders and fails their payment attempts", async () => {

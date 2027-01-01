@@ -6,6 +6,8 @@ import {
 } from "../config/sigmaCustomerSql.js";
 import { assertReadOnlySql } from "./sqlServer.js";
 import { sqlHealthBreakers } from "./sqlHealthBreaker.js";
+import { createManagedSqlPool, safeRollback } from "./sqlPoolLifecycle.js";
+import { tailscaleStatus } from "./tailscaleStatus.js";
 
 /*
  * Dedicated read-only query runner for [adstyle_customer_ro] on AD_STYLES2026.
@@ -61,7 +63,13 @@ export function assertApprovedFinanceQuery(text) {
   }
 }
 
-let poolPromise = null;
+const customerPoolManager = createManagedSqlPool({
+  name: "SigmaCustomer",
+  createPool: () => new sql.ConnectionPool(sigmaCustomerSqlConnectionConfig()),
+  onSuccess: () => tailscaleStatus.recordSqlSuccess(),
+  onFatalError: (error) => tailscaleStatus.recordSqlFailure(error),
+  onErrorLog: (label, meta) => console.error(`${label} SQL pool error:`, meta.code),
+});
 
 export function getSigmaCustomerPool() {
   if (!sigmaCustomer360Enabled()) {
@@ -74,17 +82,7 @@ export function getSigmaCustomerPool() {
     error.code = "SIGMA_CUSTOMER_NOT_CONFIGURED";
     throw error;
   }
-  if (!poolPromise) {
-    const pool = new sql.ConnectionPool(sigmaCustomerSqlConnectionConfig());
-    pool.on("error", (error) => {
-      console.error("Sigma Customer SQL pool error:", error?.code || error?.name || "error");
-    });
-    poolPromise = pool.connect().catch((error) => {
-      poolPromise = null;
-      throw error;
-    });
-  }
-  return poolPromise;
+  return customerPoolManager.get();
 }
 
 export async function readCustomerQuery(text, params = {}) {
@@ -92,26 +90,33 @@ export async function readCustomerQuery(text, params = {}) {
   return sqlHealthBreakers.sigmaCustomerSql.run(async () => {
     const pool = await getSigmaCustomerPool();
     const transaction = new sql.Transaction(pool);
-    await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    let originalError = null;
+    let begun = false;
     try {
+      await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+      begun = true;
       const request = new sql.Request(transaction);
       for (const [name, param] of Object.entries(params)) {
         if (param && typeof param === "object" && "type" in param) request.input(name, param.type, param.value);
         else request.input(name, param);
       }
       const result = await request.query(text);
+      tailscaleStatus.recordSqlSuccess();
       return result.recordset || [];
+    } catch (error) {
+      originalError = error;
+      customerPoolManager.invalidate(error);
+      throw error;
     } finally {
-      await transaction.rollback().catch(() => {});
+      if (begun) {
+        await safeRollback(transaction, { label: "Sigma Customer SQL", originalError, onWarn: () => {} });
+      }
     }
   });
 }
 
 export async function closeSigmaCustomerPool() {
-  if (!poolPromise) return;
-  const pool = await poolPromise.catch(() => null);
-  poolPromise = null;
-  if (pool) await pool.close();
+  return customerPoolManager.close();
 }
 
 export { sql };

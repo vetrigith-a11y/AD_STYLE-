@@ -3,6 +3,8 @@ import sql from "mssql";
 import { webSqlConfigured, webSqlConnectionConfig, webSqlEnv } from "../config/webSql.js";
 import { badRequest, conflict, HttpError, notFound } from "../utils/http.js";
 import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.js";
+import { createManagedSqlPool, safeRollback } from "./sqlPoolLifecycle.js";
+import { tailscaleStatus } from "./tailscaleStatus.js";
 
 /*
  * Website products in SQL Server: database AD_STYLE_WEBSITE (login adstyle_website_app).
@@ -18,7 +20,13 @@ import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.j
 
 export const WEBSITE_CATEGORIES = ["shirts", "tshirts", "trousers", "jeans", "shoes"];
 
-let poolPromise = null;
+const webPoolManager = createManagedSqlPool({
+  name: "Website",
+  createPool: () => new sql.ConnectionPool(webSqlConnectionConfig()),
+  onConnect: (connected) => assertTestSqlIdentity(connected, "AD_STYLE_COMMERCE_TEST"),
+  onSuccess: () => tailscaleStatus.recordSqlSuccess(),
+  onFatalError: (error) => tailscaleStatus.recordSqlFailure(error),
+});
 
 function assertTestWebSqlTarget() {
   if (!isTestRuntime()) return;
@@ -44,32 +52,11 @@ export function getWebPool() {
     error.code = "WEB_SQL_NOT_CONFIGURED";
     throw error;
   }
-  if (!poolPromise) {
-    const pool = new sql.ConnectionPool(webSqlConnectionConfig());
-    pool.on("error", (error) => console.error("Website SQL pool error:", error.message));
-    poolPromise = pool.connect()
-      .then(async (connected) => {
-        try {
-          await assertTestSqlIdentity(connected, "AD_STYLE_COMMERCE_TEST");
-          return connected;
-        } catch (error) {
-          await connected.close().catch(() => {});
-          throw error;
-        }
-      })
-      .catch((error) => {
-        poolPromise = null;
-        throw error;
-      });
-  }
-  return poolPromise;
+  return webPoolManager.get();
 }
 
 export async function closeWebPool() {
-  if (!poolPromise) return;
-  const pool = await poolPromise.catch(() => null);
-  poolPromise = null;
-  if (pool) await pool.close();
+  return webPoolManager.close();
 }
 
 /** Reserve one free-tier Vision Web Detection unit; queries are capped and audited in the existing log. */
@@ -125,21 +112,37 @@ function bind(request, params) {
   return request;
 }
 async function q(runner, text, params = {}) {
-  const result = await bind(new sql.Request(runner), params).query(text);
-  return result.recordset || [];
+  try {
+    const result = await bind(new sql.Request(runner), params).query(text);
+    tailscaleStatus.recordSqlSuccess();
+    return result.recordset || [];
+  } catch (error) {
+    webPoolManager.invalidate(error);
+    throw error;
+  }
 }
 
 async function inTransaction(fn) {
   const pool = await getWebPool();
   const tx = new sql.Transaction(pool);
-  await tx.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+  let originalError = null;
+  let begun = false;
   try {
+    await tx.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    begun = true;
     const out = await fn(tx);
     await tx.commit();
+    begun = false;
+    tailscaleStatus.recordSqlSuccess();
     return out;
   } catch (error) {
-    await tx.rollback().catch(() => {});
+    originalError = error;
+    webPoolManager.invalidate(error);
     throw error;
+  } finally {
+    if (begun) {
+      await safeRollback(tx, { label: "Website SQL", originalError, onWarn: () => {} });
+    }
   }
 }
 

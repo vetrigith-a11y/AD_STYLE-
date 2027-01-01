@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import { getCommercePool, sql } from "./commerceSql.js";
+import { getCommercePool, invalidateCommercePool, sql } from "./commerceSql.js";
 import { normalizeIndianPhone } from "../utils/phone.js";
+import { isFatalSqlError, safeRollback } from "./sqlPoolLifecycle.js";
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 const ORDER_STATUSES = new Set(["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"]);
@@ -238,7 +239,7 @@ async function query(runner, driver, statement, params = {}) {
   return request.query(statement);
 }
 
-function createTransactionManager({ getPool, driver }) {
+function createTransactionManager({ getPool, driver, onFatalError = null }) {
   async function run(work, { isolationLevel = driver.ISOLATION_LEVEL.SERIALIZABLE } = {}) {
     const pool = await getPool();
     const transaction = new driver.Transaction(pool);
@@ -251,15 +252,14 @@ function createTransactionManager({ getPool, driver }) {
       begun = false;
       return result;
     } catch (error) {
+      if (isFatalSqlError(error) && typeof onFatalError === "function") {
+        onFatalError(error);
+      }
       if (begun) {
-        try {
-          await transaction.rollback();
-        } catch (rollbackError) {
-          console.error("Commerce SQL transaction rollback failed.", {
-            code: rollbackError?.code || "sql_error",
-            number: Number.isInteger(rollbackError?.number) ? rollbackError.number : undefined,
-          });
-        }
+        await safeRollback(transaction, {
+          label: "Commerce SQL",
+          originalError: error,
+        });
       }
       throw error;
     }
@@ -368,8 +368,12 @@ function hydrateOrderItem(row) {
   };
 }
 
-export function createCommerceRepositories({ getPool = getCommercePool, driver = sql } = {}) {
-  const transactions = createTransactionManager({ getPool, driver });
+export function createCommerceRepositories({
+  getPool = getCommercePool,
+  driver = sql,
+  onFatalError = (getPool === getCommercePool ? invalidateCommercePool : null),
+} = {}) {
+  const transactions = createTransactionManager({ getPool, driver, onFatalError });
   let paymentDetailsColPromise = null;
 
   async function hasPaymentDetailsColumn(runner) {
@@ -2873,6 +2877,26 @@ export function createCommerceRepositories({ getPool = getCommercePool, driver =
   const reservations = {
     async expireDue(now = new Date()) {
       if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new TypeError("Reservation expiry time must be valid.");
+      // Lightweight READ_COMMITTED probe avoids opening a SERIALIZABLE UPDLOCK/HOLDLOCK transaction
+      // on every poll tick when zero reservations are actually due.
+      const pool = await getPool();
+      let hasDue = false;
+      try {
+        const probe = await query(pool, driver, `SELECT TOP (1) 1 AS HasDue
+          FROM dbo.OrderReservations AS r
+          INNER JOIN dbo.Orders AS o ON o.OrderId = r.OrderId
+          WHERE r.ReservationState = N'active'
+            AND r.ExpiresAt <= @now
+            AND o.Status = N'pending' AND o.PaymentStatus = N'pending';`, {
+          now: [driver.DateTime2(3), now],
+        });
+        hasDue = (probe.recordset || []).length > 0;
+      } catch (error) {
+        if (isFatalSqlError(error) && typeof onFatalError === "function") onFatalError(error);
+        throw error;
+      }
+      if (!hasDue) return 0;
+
       return transactions.run(async (tx) => {
         const expired = await query(tx, driver, `UPDATE r
           SET ReservationState = N'expired', ResolvedAt = @now, ResolutionCode = N'expired'

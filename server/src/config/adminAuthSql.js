@@ -1,4 +1,5 @@
 import { withTailscaleConnector } from "./tailscaleSql.js";
+import { clampTimeoutMs } from "../services/sqlPoolLifecycle.js";
 
 const bool = (value, fallback) => (value === undefined || value === "" ? fallback : /^(1|true|yes)$/i.test(value));
 
@@ -63,8 +64,8 @@ export function adminAuthSqlConnectionConfig() {
       appName: "AD STYLE admin authentication",
     },
     pool: { max: 5, min: 0, idleTimeoutMillis: 30_000 },
-    connectionTimeout: 15_000,
-    requestTimeout: 30_000,
+    connectionTimeout: clampTimeoutMs(process.env.ADMIN_AUTH_SQL_CONNECTION_TIMEOUT_MS, 8_000, 2_000, 30_000),
+    requestTimeout: clampTimeoutMs(process.env.ADMIN_AUTH_SQL_REQUEST_TIMEOUT_MS, 15_000, 3_000, 60_000),
   };
   return withTailscaleConnector(config, "Admin authentication");
 }

@@ -1,5 +1,6 @@
 import { env } from "./env.js"; // loads server/.env
 import { withTailscaleConnector } from "./tailscaleSql.js";
+import { clampTimeoutMs } from "../services/sqlPoolLifecycle.js";
 
 /*
  * Connection settings for the website products database AD_STYLE_WEBSITE (same SQL Server instance as Sigma).
@@ -36,8 +37,8 @@ export function webSqlConnectionConfig() {
       appName: "AD STYLE admin (website products)",
     },
     pool: { max: 8, min: 1, idleTimeoutMillis: 180_000 },
-    connectionTimeout: 15_000,
-    requestTimeout: 30_000,
+    connectionTimeout: clampTimeoutMs(process.env.WEB_SQL_CONNECTION_TIMEOUT_MS, 10_000, 2_000, 30_000),
+    requestTimeout: clampTimeoutMs(process.env.WEB_SQL_REQUEST_TIMEOUT_MS, 20_000, 3_000, 60_000),
   };
   return withTailscaleConnector(config, "Website");
 }

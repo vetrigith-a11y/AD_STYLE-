@@ -1,6 +1,8 @@
 import sql from "mssql";
 import { sqlConfigured, sqlConnectionConfig, sqlEnv } from "../config/sql.js";
 import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.js";
+import { createManagedSqlPool, safeRollback } from "./sqlPoolLifecycle.js";
+import { tailscaleStatus } from "./tailscaleStatus.js";
 
 /*
  * Read-only access to the Sigma billing database (AD_STYLES2026).
@@ -33,7 +35,13 @@ export function assertReadOnlySql(text) {
   if (hit) throw new Error(`Refused: "${hit[0]}" is not allowed in a read-only query.`);
 }
 
-let poolPromise = null;
+const sigmaPoolManager = createManagedSqlPool({
+  name: "Sigma",
+  createPool: () => new sql.ConnectionPool(sqlConnectionConfig()),
+  onConnect: (connected) => assertTestSqlIdentity(connected, "AD_STYLES2026_TEST"),
+  onSuccess: () => tailscaleStatus.recordSqlSuccess(),
+  onFatalError: (error) => tailscaleStatus.recordSqlFailure(error),
+});
 
 function assertTestSqlTarget() {
   if (!isTestRuntime()) return;
@@ -59,25 +67,7 @@ export function getPool() {
     error.code = "SQL_NOT_CONFIGURED";
     throw error;
   }
-  if (!poolPromise) {
-    const pool = new sql.ConnectionPool(sqlConnectionConfig());
-    pool.on("error", (error) => console.error("SQL Server pool error:", error.message));
-    poolPromise = pool.connect()
-      .then(async (connected) => {
-        try {
-          await assertTestSqlIdentity(connected, "AD_STYLES2026_TEST");
-          return connected;
-        } catch (error) {
-          await connected.close().catch(() => {});
-          throw error;
-        }
-      })
-      .catch((error) => {
-        poolPromise = null; // allow a retry on the next call
-        throw error;
-      });
-  }
-  return poolPromise;
+  return sigmaPoolManager.get();
 }
 
 /**
@@ -88,17 +78,27 @@ export async function readQuery(text, params = {}) {
   assertReadOnlySql(text);
   const pool = await getPool();
   const transaction = new sql.Transaction(pool);
-  await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+  let originalError = null;
+  let begun = false;
   try {
+    await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    begun = true;
     const request = new sql.Request(transaction);
     for (const [name, param] of Object.entries(params)) {
       if (param && typeof param === "object" && "type" in param) request.input(name, param.type, param.value);
       else request.input(name, param);
     }
     const result = await request.query(text);
+    tailscaleStatus.recordSqlSuccess();
     return result.recordsets.length > 1 ? result.recordsets : result.recordset;
+  } catch (error) {
+    originalError = error;
+    sigmaPoolManager.invalidate(error);
+    throw error;
   } finally {
-    await transaction.rollback().catch(() => {});
+    if (begun) {
+      await safeRollback(transaction, { label: "Sigma SQL", originalError, onWarn: () => {} });
+    }
   }
 }
 
@@ -120,10 +120,7 @@ export async function checkLoginPrivileges() {
 }
 
 export async function closePool() {
-  if (!poolPromise) return;
-  const pool = await poolPromise.catch(() => null);
-  poolPromise = null;
-  if (pool) await pool.close();
+  return sigmaPoolManager.close();
 }
 
 export const sqlTarget = () => `${sqlEnv.server}${sqlEnv.port ? `:${sqlEnv.port}` : sqlEnv.instanceName ? `\\${sqlEnv.instanceName}` : ""}/${sqlEnv.database}`;
