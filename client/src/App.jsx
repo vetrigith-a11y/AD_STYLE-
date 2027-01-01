@@ -14,8 +14,10 @@ const Orders = lazy(() => import("./pages/Orders.jsx"));
 const OrderDetail = lazy(() => import("./pages/OrderDetail.jsx"));
 const NewOrder = lazy(() => import("./pages/NewOrder.jsx"));
 const Invoice = lazy(() => import("./pages/Invoice.jsx"));
+const OfflineInvoice = lazy(() => import("./pages/OfflineInvoice.jsx"));
 const Customers = lazy(() => import("./pages/Customers.jsx"));
 const CustomerDetail = lazy(() => import("./pages/CustomerDetail.jsx"));
+const SigmaCustomerDetail = lazy(() => import("./pages/SigmaCustomerDetail.jsx"));
 const Inventory = lazy(() => import("./pages/Inventory.jsx"));
 const Analytics = lazy(() => import("./pages/Analytics.jsx"));
 const Coupons = lazy(() => import("./pages/Coupons.jsx"));
@@ -66,6 +68,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={status === "loading" ? <FullScreenLoader /> : status === "signed-in" ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/orders/:id/invoice" element={page(Invoice)} />
+      <Route path="/orders/offline/:billNo/invoice" element={page(OfflineInvoice)} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={page(Dashboard)} />
         <Route path="products" element={page(Products)} />
@@ -76,6 +79,7 @@ export default function App() {
         <Route path="orders/new" element={page(NewOrder, "orders:write")} />
         <Route path="orders/:id" element={page(OrderDetail)} />
         <Route path="customers" element={page(Customers)} />
+        <Route path="customers/sigma/:key" element={page(SigmaCustomerDetail)} />
         <Route path="customers/:id" element={page(CustomerDetail)} />
         <Route path="inventory" element={page(Inventory)} />
         <Route path="sigma" element={page(SigmaProducts)} />

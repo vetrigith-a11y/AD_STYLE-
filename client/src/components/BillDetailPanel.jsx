@@ -1,7 +1,8 @@
-import { ArrowUpRight, CreditCard, Info, ReceiptText, RotateCcw, Store, Globe, X } from "lucide-react";
+import { ArrowUpRight, CreditCard, Download, Globe, Info, Printer, ReceiptText, RotateCcw, Store, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ChannelBadge } from "./sigmaWidgets.jsx";
 import { Badge, Button, EmptyState, ErrorState, GlassCard, IconButton, Skeleton, StatusBadge, cx } from "./ui/primitives.jsx";
+import { downloadBillPdf } from "../lib/billPdf.js";
 import { dateTime, moneyExact, num, PAYMENT_METHOD_LABELS, titleCase } from "../lib/format.js";
 
 function SummaryLine({ label, value, tone, strong }) {
@@ -70,10 +71,25 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
 
   const subtotal = isOffline ? Number(bill.subtotal || 0) : Number(bill.subtotal || 0);
   const discountTotal = isOffline ? Number(bill.discounts?.total || 0) : Number(bill.discount || 0);
+  const discountPercent = subtotal > 0 && discountTotal > 0
+    ? Number(bill.discountPercent || Math.round((discountTotal / subtotal) * 10000) / 100)
+    : 0;
   const returnsAmount = isOffline ? Number(bill.returns || 0) : 0;
   const roundedOff = isOffline ? Number(bill.roundedOff || 0) : 0;
   const shippingFee = isOffline ? 0 : Number(bill.shippingFee || 0);
   const grandTotal = isOffline ? Number(bill.netInvoiced ?? bill.total ?? 0) : Number(bill.total || 0);
+
+  const offlineCustomer = isOffline ? (bill.customer || {}) : null;
+  const offlineCustomerLoaded = isOffline && Boolean(bill.customerFieldsEnabled || offlineCustomer?.customerType);
+  const offlineCustomerName = isOffline
+    ? (offlineCustomer?.name || bill.customerLabel || "Walk-in Customer")
+    : "";
+  const offlineCustomerPhone = isOffline ? (offlineCustomer?.phone || "") : "";
+  const offlineCustomerType = isOffline
+    ? (offlineCustomer?.customerType || (offlineCustomer?.linked ? "Shop Customer" : "Walk-in Customer"))
+    : "";
+  const offlineProfileKey = isOffline ? (offlineCustomer?.profileKey || bill.profileKey || "") : "";
+  const isRegularOffline = offlineCustomerType === "Regular Customer";
 
   return (
     <div className="space-y-4">
@@ -108,13 +124,50 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
       {/* Customer & Payment strip */}
       <div className="grid gap-2.5 sm:grid-cols-2">
         <div className="rounded-2xl bg-white/[0.03] px-3.5 py-2.5 ring-1 ring-white/[0.07]">
-          <p className="text-[10px] font-semibold tracking-wider text-ink-3 uppercase">Customer</p>
-          <p className="mt-0.5 truncate text-xs font-medium text-ink">
-            {isOffline ? "Walk-in / Shop Customer" : (bill.customerSnapshot?.name || "Customer")}
-          </p>
-          <p className="mt-0.5 text-[11px] text-ink-3">
-            {isOffline ? "Phase 1 · Zero PII read from Sigma" : (bill.customerSnapshot?.email || bill.customerSnapshot?.phone || "Website order")}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[10px] font-semibold tracking-wider text-ink-3 uppercase">Customer</p>
+            {isOffline && offlineCustomerLoaded && (
+              <Badge tone={isRegularOffline ? "gold" : offlineCustomer?.matchStatus === "auto_phone" ? "ok" : "warn"} className="px-1.5 py-0 text-[9px]">
+                {offlineCustomerType}
+              </Badge>
+            )}
+          </div>
+          {isOffline ? (
+            <>
+              <p className="mt-0.5 truncate text-xs font-semibold text-ink">
+                {offlineProfileKey ? (
+                  <Link to={`/customers/sigma/${offlineProfileKey}`} className="hover:text-accent-2 hover:underline">
+                    {offlineCustomerName}
+                  </Link>
+                ) : offlineCustomerName}
+              </p>
+              {offlineCustomerPhone ? (
+                <p className="mt-0.5 font-mono text-[11px] text-ink-2">
+                  <a href={`tel:${offlineCustomerPhone}`} className="hover:text-accent-2">{offlineCustomerPhone}</a>
+                </p>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-ink-3">
+                  {offlineCustomerLoaded ? "No mobile number recorded" : "Sigma customer directory not enabled"}
+                </p>
+              )}
+              {offlineCustomerLoaded && (
+                <p className="mt-0.5 text-[10px] text-ink-3">
+                  {offlineCustomer?.customerCode
+                    ? `Code: ${offlineCustomer.customerCode}`
+                    : "Customer code / address unavailable in approved scope"}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="mt-0.5 truncate text-xs font-medium text-ink">
+                {bill.customerSnapshot?.name || "Customer"}
+              </p>
+              <p className="mt-0.5 text-[11px] text-ink-3">
+                {bill.customerSnapshot?.email || bill.customerSnapshot?.phone || "Website order"}
+              </p>
+            </>
+          )}
         </div>
         <div className="rounded-2xl bg-white/[0.03] px-3.5 py-2.5 ring-1 ring-white/[0.07]">
           <div className="flex items-center justify-between gap-2">
@@ -190,13 +243,23 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
 
       {/* Totals */}
       <div className="space-y-1.5 rounded-2xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.07]">
+        {discountTotal > 0 && (
+          <SummaryLine label="Original amount (before discount)" value={moneyExact(subtotal)} />
+        )}
         <SummaryLine label="Subtotal" value={moneyExact(subtotal)} />
         {discountTotal > 0 && (
           <SummaryLine
-            label={isOffline && bill.discounts?.pointsDiscount > 0 ? "Discounts (incl. points)" : "Discount"}
+            label={`${isOffline && bill.discounts?.pointsDiscount > 0 ? "Discounts (incl. points)" : "Discount"}${discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}`}
             value={`− ${moneyExact(discountTotal)}`}
             tone="ok"
           />
+        )}
+        {isOffline && bill.discounts?.discount1 > 0 && (bill.discounts?.discount2 > 0 || bill.discounts?.pointsDiscount > 0) && (
+          <p className="pl-2 text-[10px] text-ink-3">
+            Disc 1: {moneyExact(bill.discounts.discount1)}
+            {bill.discounts.discount2 > 0 ? ` · Disc 2: ${moneyExact(bill.discounts.discount2)}` : ""}
+            {bill.discounts.pointsDiscount > 0 ? ` · Points: ${moneyExact(bill.discounts.pointsDiscount)}` : ""}
+          </p>
         )}
         {isOffline && returnsAmount !== 0 && (
           <SummaryLine label="Exchange / Returns" value={moneyExact(returnsAmount)} tone="bad" />
@@ -239,15 +302,38 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
       {/* Footer actions */}
       {!isOffline ? (
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <Button variant="ghost" size="sm" icon={Download} onClick={() => downloadBillPdf(bill)}>
+            Download PDF
+          </Button>
+          <Link to={`/orders/${bill._id}/invoice`}>
+            <Button variant="ghost" size="sm" icon={Printer}>Print</Button>
+          </Link>
           <Link to={`/orders/${bill._id}`}>
             <Button variant="primary" size="sm" icon={ArrowUpRight}>Open full order</Button>
           </Link>
         </div>
       ) : (
-        <p className="flex items-start gap-1.5 rounded-xl bg-white/[0.03] px-3 py-2 text-[11px] text-ink-3 ring-1 ring-white/[0.06]">
-          <Info className="mt-0.5 size-3.5 shrink-0 text-accent-2" />
-          Read-only view from Sigma billing software (`AD_STYLES2026`). Zero customer data is exposed in Phase 1; customer linking and loyalty arrive in Phases 2–3.
-        </p>
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {offlineProfileKey && (
+              <Link to={`/customers/sigma/${offlineProfileKey}`}>
+                <Button variant="ghost" size="sm" icon={ArrowUpRight}>Customer 360</Button>
+              </Link>
+            )}
+            <Link to={`/orders/offline/${encodeURIComponent(bill.billNo)}/invoice`}>
+              <Button variant="ghost" size="sm" icon={Printer}>Print</Button>
+            </Link>
+            <Button variant="primary" size="sm" icon={Download} onClick={() => downloadBillPdf(bill)}>
+              Download Bill (PDF)
+            </Button>
+          </div>
+          <p className="flex items-start gap-1.5 rounded-xl bg-white/[0.03] px-3 py-2 text-[11px] text-ink-3 ring-1 ring-white/[0.06]">
+            <Info className="mt-0.5 size-3.5 shrink-0 text-accent-2" />
+            {offlineCustomerLoaded
+              ? (offlineCustomer?.note || "Read-only bill from Sigma (`AD_STYLES2026`). Customer name & mobile come from approved Remarks1/Remarks2; original amounts preserved verbatim.")
+              : "Read-only view from Sigma billing software (`AD_STYLES2026`). Enable Sigma Customer 360 to display approved Remarks1/Remarks2 customer fields."}
+          </p>
+        </div>
       )}
     </div>
   );
