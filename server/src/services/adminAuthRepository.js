@@ -8,9 +8,19 @@ import {
 } from "../config/adminAuthSql.js";
 import { HttpError } from "../utils/http.js";
 import { assertTestSqlIdentity, isTestRuntime } from "../utils/testSqlIdentity.js";
+import { createSqlHealthBreaker, SqlCircuitOpenError } from "./sqlHealthBreaker.js";
+import { clampTimeoutMs, createManagedSqlPool, isFatalSqlError, safeRollback, sanitizeSqlErrorMeta } from "./sqlPoolLifecycle.js";
+import { tailscaleStatus } from "./tailscaleStatus.js";
 
 const AUTH_UNAVAILABLE = "Admin authentication storage is unavailable.";
 const MAX_FAILED_LOGINS = 5;
+
+const adminAuthBreaker = createSqlHealthBreaker({
+  name: "adminAuthSql",
+  isUnavailable: (error) => isFatalSqlError(error),
+  failureThreshold: clampTimeoutMs(process.env.ADMIN_AUTH_SQL_BREAKER_THRESHOLD, 2, 1, 10),
+  openMs: clampTimeoutMs(process.env.ADMIN_AUTH_SQL_BREAKER_OPEN_MS, 20_000, 1_000, 120_000),
+});
 
 const USER_COLUMNS = `
   Id, Name, Username, Email, PasswordHash, Role, Active, Avatar, TokenVersion,
@@ -21,15 +31,21 @@ const USER_PUBLIC_COLUMNS = `
   NewOrderNotifications, LowStockNotifications, ReviewNotifications,
   LastLoginAt, FailedLogins, LockUntil, CreatedAt, UpdatedAt`;
 
-let poolPromise;
+const adminAuthPoolManager = createManagedSqlPool({
+  name: "Admin authentication",
+  createPool: () => new sql.ConnectionPool(adminAuthSqlConnectionConfig()),
+  onConnect: (connected) => assertTestSqlIdentity(connected, adminAuthSqlEnv.database),
+  onSuccess: () => tailscaleStatus.recordSqlSuccess(),
+  onFatalError: (error) => tailscaleStatus.recordSqlFailure(error),
+});
 
 const normalizeIdentifier = (value) => String(value || "").trim().toLowerCase();
 
 function unavailable(error) {
-  console.error("Admin authentication SQL operation failed.", {
-    code: error?.code || "sql_error",
-    number: Number.isInteger(error?.number) ? error.number : undefined,
-  });
+  if (error instanceof SqlCircuitOpenError) {
+    return new HttpError(503, AUTH_UNAVAILABLE);
+  }
+  console.error("Admin authentication SQL operation failed.", sanitizeSqlErrorMeta(error));
   return new HttpError(503, AUTH_UNAVAILABLE);
 }
 
@@ -52,59 +68,66 @@ async function getPool() {
       throw new HttpError(503, "Admin authentication SQL integration requires its approved local test database.");
     }
   }
-  if (!poolPromise) {
-    const pool = new sql.ConnectionPool(adminAuthSqlConnectionConfig());
-    pool.on("error", (error) => {
-      console.error("Admin authentication SQL pool error.", {
-        code: error?.code || "sql_error",
-        number: Number.isInteger(error?.number) ? error.number : undefined,
-      });
-    });
-    poolPromise = pool.connect()
-      .then(async (connected) => {
-        try {
-          await assertTestSqlIdentity(connected, adminAuthSqlEnv.database);
-          return connected;
-        } catch (error) {
-          await connected.close().catch(() => {});
-          throw error;
-        }
-      })
-      .catch((error) => {
-        poolPromise = undefined;
-        throw unavailable(error);
-      });
-  }
-  return poolPromise;
+  return adminAuthPoolManager.get();
+}
+
+async function runRequest(target, statement, inputs) {
+  const request = new sql.Request(target);
+  for (const [name, [type, value]] of Object.entries(inputs)) request.input(name, type, value);
+  return request.query(statement);
 }
 
 async function query(statement, inputs = {}, transaction) {
-  const target = transaction || await getPool();
-  const request = new sql.Request(target);
-  for (const [name, [type, value]] of Object.entries(inputs)) request.input(name, type, value);
+  if (transaction) {
+    try {
+      return await runRequest(transaction, statement, inputs);
+    } catch (error) {
+      if ([2601, 2627].includes(error?.number)) throw new HttpError(409, "That username or email is already in use.");
+      if (isFatalSqlError(error)) adminAuthPoolManager.invalidate(error);
+      throw unavailable(error);
+    }
+  }
   try {
-    return await request.query(statement);
+    return await adminAuthBreaker.run(async () => {
+      const pool = await getPool();
+      const result = await runRequest(pool, statement, inputs);
+      tailscaleStatus.recordSqlSuccess();
+      return result;
+    });
   } catch (error) {
+    if (error instanceof HttpError) throw error;
     if ([2601, 2627].includes(error?.number)) throw new HttpError(409, "That username or email is already in use.");
+    if (isFatalSqlError(error)) adminAuthPoolManager.invalidate(error);
     throw unavailable(error);
   }
 }
 
 async function inTransaction(action) {
-  const pool = await getPool();
-  const transaction = new sql.Transaction(pool);
   try {
-    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
-    const result = await action(transaction);
-    await transaction.commit();
-    return result;
-  } catch (error) {
-    await transaction.rollback().catch((rollbackError) => {
-      console.error("Admin authentication SQL transaction rollback failed.", {
-        code: rollbackError?.code || "sql_error",
-        number: Number.isInteger(rollbackError?.number) ? rollbackError.number : undefined,
-      });
+    return await adminAuthBreaker.run(async () => {
+      const pool = await getPool();
+      const transaction = new sql.Transaction(pool);
+      let begun = false;
+      try {
+        await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+        begun = true;
+        const result = await action(transaction);
+        await transaction.commit();
+        begun = false;
+        tailscaleStatus.recordSqlSuccess();
+        return result;
+      } catch (error) {
+        if (isFatalSqlError(error)) adminAuthPoolManager.invalidate(error);
+        if (begun) {
+          await safeRollback(transaction, {
+            label: "Admin authentication SQL",
+            originalError: error,
+          });
+        }
+        throw error;
+      }
     });
+  } catch (error) {
     if (error instanceof HttpError) throw error;
     throw unavailable(error);
   }
@@ -413,10 +436,15 @@ async function updateAccess({ id, actorId, role, active, invalidateSessions }) {
 }
 
 export async function closeAdminAuthPool() {
-  if (!poolPromise) return;
-  const pool = await poolPromise.catch(() => null);
-  poolPromise = undefined;
-  if (pool) await pool.close();
+  adminAuthBreaker.reset();
+  return adminAuthPoolManager.close();
+}
+
+export function adminAuthSqlHealth() {
+  return {
+    pool: adminAuthPoolManager.stats(),
+    breaker: adminAuthBreaker.snapshot(),
+  };
 }
 
 export const adminAuthRepository = {

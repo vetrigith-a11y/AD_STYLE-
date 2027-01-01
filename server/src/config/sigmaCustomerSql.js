@@ -1,5 +1,6 @@
 import { env } from "./env.js"; // loads server/.env
 import { withTailscaleConnector } from "./tailscaleSql.js";
+import { clampTimeoutMs } from "../services/sqlPoolLifecycle.js";
 
 /*
  * Dedicated least-privilege read-only connection settings for Customer 360 offline bills.
@@ -77,8 +78,8 @@ export function sigmaCustomerSqlConnectionConfig(source = process.env) {
       readOnlyIntent: true,
     },
     pool: { max: 4, min: 0, idleTimeoutMillis: 60_000 },
-    connectionTimeout: 15_000,
-    requestTimeout: 30_000,
+    connectionTimeout: clampTimeoutMs(source.SIGMA_CUSTOMER_SQL_CONNECTION_TIMEOUT_MS, 10_000, 2_000, 30_000),
+    requestTimeout: clampTimeoutMs(source.SIGMA_CUSTOMER_SQL_REQUEST_TIMEOUT_MS, 20_000, 3_000, 60_000),
   };
   return withTailscaleConnector(config, "SigmaCustomer");
 }

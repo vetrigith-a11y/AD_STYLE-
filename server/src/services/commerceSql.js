@@ -1,5 +1,7 @@
 import sql from "mssql";
 import { assertSafeSqlTls, withTailscaleConnector } from "../config/tailscaleSql.js";
+import { clampTimeoutMs, createManagedSqlPool } from "./sqlPoolLifecycle.js";
+import { tailscaleStatus } from "./tailscaleStatus.js";
 
 const BLOCKED_DATABASES = new Set([
   "AD_STYLE_COMMERCE_TEST",
@@ -50,38 +52,31 @@ export function commerceSqlConnectionConfig(source = process.env) {
       appName: "AD STYLE commerce repository",
     },
     pool: { max: 8, min: 1, idleTimeoutMillis: 120_000 },
-    connectionTimeout: 15_000,
-    requestTimeout: 30_000,
+    connectionTimeout: clampTimeoutMs(source.COMMERCE_SQL_CONNECTION_TIMEOUT_MS, 10_000, 2_000, 30_000),
+    requestTimeout: clampTimeoutMs(source.COMMERCE_SQL_REQUEST_TIMEOUT_MS, 20_000, 3_000, 60_000),
   };
   assertSafeSqlTls(config, "Commerce");
   return withTailscaleConnector(config, "Commerce");
 }
 
-let poolPromise;
+const commercePoolManager = createManagedSqlPool({
+  name: "Commerce",
+  createPool: (config) => new sql.ConnectionPool(config),
+  onSuccess: () => tailscaleStatus.recordSqlSuccess(),
+  onFatalError: (error) => tailscaleStatus.recordSqlFailure(error),
+});
 
 export async function getCommercePool() {
   const config = commerceSqlConnectionConfig();
-  if (!poolPromise) {
-    const pool = new sql.ConnectionPool(config);
-    pool.on("error", (error) => {
-      console.error("Commerce SQL pool error.", {
-        code: error?.code || "sql_error",
-        number: Number.isInteger(error?.number) ? error.number : undefined,
-      });
-    });
-    poolPromise = pool.connect().catch((error) => {
-      poolPromise = undefined;
-      throw error;
-    });
-  }
-  return poolPromise;
+  return commercePoolManager.get(config);
+}
+
+export function invalidateCommercePool(error) {
+  return commercePoolManager.invalidate(error);
 }
 
 export async function closeCommercePool() {
-  if (!poolPromise) return;
-  const pool = await poolPromise.catch(() => null);
-  poolPromise = undefined;
-  if (pool) await pool.close();
+  return commercePoolManager.close();
 }
 
 export { sql };

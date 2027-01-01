@@ -1,5 +1,6 @@
 import { env } from "./env.js"; // loads server/.env
 import { withTailscaleConnector } from "./tailscaleSql.js";
+import { clampTimeoutMs } from "../services/sqlPoolLifecycle.js";
 
 /*
  * Connection settings for the shop's Microsoft SQL Server (Sigma billing database).
@@ -37,8 +38,8 @@ export function sqlConnectionConfig() {
       readOnlyIntent: true,
     },
     pool: { max: 8, min: 1, idleTimeoutMillis: 180_000 },
-    connectionTimeout: 15_000,
-    requestTimeout: 60_000,
+    connectionTimeout: clampTimeoutMs(process.env.SQL_CONNECTION_TIMEOUT_MS, 10_000, 2_000, 30_000),
+    requestTimeout: clampTimeoutMs(process.env.SQL_REQUEST_TIMEOUT_MS, 30_000, 3_000, 120_000),
   };
   return withTailscaleConnector(config, "Sigma");
 }
