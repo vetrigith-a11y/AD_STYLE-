@@ -1,9 +1,33 @@
+import { createHash } from "node:crypto";
 import { readCustomerQuery } from "./sigmaCustomerSql.js";
 import { localSqlDateTimeToUtc } from "./sigmaOfflineSales.js";
 import { maskPhone, normalizeIndianPhone } from "../utils/phone.js";
 
 const round2 = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 const n = (value) => Number(value ?? 0);
+const MISSING_APPROVED_FIELDS = Object.freeze(["customerCode", "address"]);
+
+export function discountPercentFor(subtotal, discountTotal) {
+  const gross = Number(subtotal || 0);
+  const disc = Number(discountTotal || 0);
+  if (!(gross > 0) || !(disc > 0)) return 0;
+  return round2((disc / gross) * 100);
+}
+
+/** Deterministic non-PII opaque URL key for an approved Sigma phone group. */
+export function profileKeyForPhone(normPhone) {
+  const p = String(normPhone || "").trim();
+  if (!p) return "";
+  return `sc-${createHash("sha256").update(`sigma-customer:${p}`).digest("hex").slice(0, 16)}`;
+}
+
+/** Deterministic non-PII opaque URL key for an exact bill number when unmatched. */
+function customerTypeForMatch({ matchStatus, billCountForPhone = 0 }) {
+  if (matchStatus === "walk_in") return "Walk-in Customer";
+  if (matchStatus === "ambiguous") return "Manual Review (Shared Phone)";
+  if (matchStatus === "high_frequency_review") return "Manual Review (10+ Bills)";
+  return billCountForPhone >= 2 ? "Regular Customer" : "Shop Customer";
+}
 
 const PAYMENT_KEYS = [
   ["cash", "Cash"],
@@ -128,6 +152,8 @@ export function classifySigmaCustomerBills(rows = []) {
   const ambiguousGroups = [];
   const highFrequencyGroups = [];
   const walkInBills = [];
+  const adminBillsByNo = new Map();
+  const adminProfilesByKey = new Map();
   let autoPhoneBillsCount = 0;
   let ambiguousBillsCount = 0;
   let highFrequencyExcludedPhonesCount = 0;
@@ -168,7 +194,14 @@ export function classifySigmaCustomerBills(rows = []) {
 
   for (const group of byPhone.values()) {
     const totalSpent = round2(group.bills.reduce((s, b) => s + b.netInvoiced, 0));
+    const totalDiscounts = round2(group.bills.reduce((s, b) => s + (b.discounts?.total || 0), 0));
     const isHighFreq = group.bills.length >= HIGH_FREQUENCY_BILL_LIMIT;
+    const matchStatus = group.names.size >= 2
+      ? "ambiguous"
+      : isHighFreq
+        ? "high_frequency_review"
+        : "auto_phone";
+    const key = profileKeyForPhone(group.normPhone);
     const entry = {
       phoneMasked: maskPhone(group.normPhone),
       billCount: group.bills.length,
@@ -181,6 +214,97 @@ export function classifySigmaCustomerBills(rows = []) {
     if (group.names.size >= 2) ambiguousGroups.push(entry);
     else if (isHighFreq) highFrequencyExcludedPhonesCount += 1;
     if (isHighFreq) highFrequencyGroups.push(entry);
+
+    const sortedBills = [...group.bills].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    const distinctDates = [...new Set(sortedBills.map((b) => (b.date ? new Date(b.date).toISOString().slice(0, 10) : "")).filter(Boolean))];
+    const displayName = matchStatus === "ambiguous"
+      ? (group.nameValues.join(" / ") || "Shared Phone — Manual Review")
+      : (group.nameValues[0] || "Shop Customer");
+    const profileBills = sortedBills.map((b) => ({
+      id: b.id,
+      billNo: b.billNo,
+      billType: b.billType,
+      date: b.date,
+      subtotal: b.subtotal,
+      originalAmount: b.subtotal,
+      discounts: b.discounts,
+      discountPercent: discountPercentFor(b.subtotal, b.discounts?.total || 0),
+      otherCharges: b.otherCharges,
+      returns: b.returns,
+      roundedOff: b.roundedOff,
+      netInvoiced: b.netInvoiced,
+      invoiceAmount: b.invoiceAmount,
+      roundingDelta: b.roundingDelta,
+      amount: b.netInvoiced,
+      payments: b.payments,
+      channel: "offline",
+      matchStatus: b.matchStatus,
+      customerName: b.customerNameRaw || "",
+    }));
+    const discountHistory = profileBills
+      .filter((b) => (b.discounts?.total || 0) > 0)
+      .map((b) => ({
+        billNo: b.billNo,
+        date: b.date,
+        originalAmount: b.originalAmount,
+        discount1: b.discounts.discount1,
+        discount2: b.discounts.discount2,
+        pointsDiscount: b.discounts.pointsDiscount,
+        totalDiscount: b.discounts.total,
+        discountPercent: b.discountPercent,
+        finalAmount: b.netInvoiced,
+      }));
+    adminProfilesByKey.set(key, {
+      key,
+      name: displayName,
+      phone: group.normPhone,
+      phoneMasked: maskPhone(group.normPhone),
+      customerCode: null,
+      address: null,
+      customerType: customerTypeForMatch({ matchStatus, billCountForPhone: group.bills.length }),
+      matchStatus,
+      loyaltyEligible: matchStatus === "auto_phone",
+      totalBills: sortedBills.length,
+      totalSpent,
+      totalDiscounts,
+      firstBillAt: sortedBills.length ? sortedBills[sortedBills.length - 1].date : null,
+      lastBillAt: sortedBills.length ? sortedBills[0].date : null,
+      purchaseDates: distinctDates,
+      billNos: sortedBills.map((b) => b.billNo),
+      discountHistory,
+      bills: profileBills,
+      source: "AD_STYLES2026 (adstyle_customer_ro, read-only)",
+      missingApprovedFields: [...MISSING_APPROVED_FIELDS],
+    });
+  }
+
+  for (const bill of parsedBills) {
+    const group = bill.normPhone ? byPhone.get(bill.normPhone) : null;
+    const billCountForPhone = group ? group.bills.length : 0;
+    const isWalkIn = bill.matchStatus === "walk_in";
+    adminBillsByNo.set(bill.billNo, {
+      name: isWalkIn ? "Walk-in Customer" : (bill.customerNameRaw || "Shop Customer"),
+      phone: isWalkIn ? "" : (bill.normPhone || ""),
+      phoneMasked: isWalkIn ? "" : (bill.phoneMasked || ""),
+      profileKey: isWalkIn ? null : profileKeyForPhone(bill.normPhone),
+      customerCode: null,
+      address: null,
+      customerType: customerTypeForMatch({ matchStatus: bill.matchStatus, billCountForPhone }),
+      matchStatus: bill.matchStatus,
+      matchType: bill.matchType,
+      linked: bill.matchStatus === "auto_phone",
+      loyaltyEligible: isBillLoyaltyEligible(bill),
+      billCountForPhone,
+      source: "AD_STYLES2026 (adstyle_customer_ro, read-only)",
+      missingApprovedFields: [...MISSING_APPROVED_FIELDS],
+      note: isWalkIn
+        ? "Walk-in bill — no valid customer mobile number recorded in Sigma Remarks2."
+        : bill.matchStatus === "ambiguous"
+          ? "Multiple names share this mobile number in Sigma; flagged for manual review."
+          : bill.matchStatus === "high_frequency_review"
+            ? "Mobile number appears on 10+ bills; excluded from automatic loyalty linking."
+            : "Read-only match from approved Sigma Remarks1 (name) & Remarks2 (mobile).",
+    });
   }
 
   // Strip raw phone/name internals before exposing public summary metadata.
@@ -206,6 +330,8 @@ export function classifySigmaCustomerBills(rows = []) {
     autoPhoneBillsByPhone,
     walkInBills: walkInBills.map(toSafeBill),
     billsByNo: new Map(parsedBills.map((b) => [b.billNo, toSafeBill(b)])),
+    adminBillsByNo,
+    adminProfilesByKey,
   };
 }
 
@@ -353,6 +479,137 @@ export async function getSigmaCustomerDirectorySummary(options = {}) {
       label: "Unknown / Walk-in Customer",
     },
     highFrequencyReview: index.highFrequencyReview,
+  };
+}
+
+/** Admin-only lookup of approved Sigma customer info for one exact bill (never exposed unauthenticated). */
+export async function getAdminCustomerForBill(billNo, options = {}) {
+  const exact = String(billNo || "").trim();
+  if (!exact) return null;
+  const index = await loadSigmaCustomerIndex(options);
+  return index.adminBillsByNo?.get(exact) || null;
+}
+
+/** Admin-only paginated search over approved Sigma Remarks1/Remarks2/VNo profiles. */
+export async function searchSigmaCustomerProfiles(
+  { search = "", sort = "recent", filter = "all", page = 1, limit = 15 } = {},
+  options = {},
+) {
+  const index = await loadSigmaCustomerIndex(options);
+  const needle = String(search || "").trim().toLowerCase();
+  const normSearchPhone = normalizeIndianPhone(search);
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 15), 1), 100);
+  const safePage = Math.max(Math.trunc(Number(page) || 1), 1);
+
+  let rows = [...(index.adminProfilesByKey?.values() || [])];
+  if (filter === "regular") rows = rows.filter((p) => p.matchStatus === "auto_phone" && p.totalBills >= 2);
+  else if (filter === "review") rows = rows.filter((p) => p.matchStatus !== "auto_phone");
+  else if (filter === "auto") rows = rows.filter((p) => p.matchStatus === "auto_phone");
+
+  if (needle) {
+    rows = rows.filter((p) => {
+      if (String(p.name || "").toLowerCase().includes(needle)) return true;
+      if (normSearchPhone && p.phone === normSearchPhone) return true;
+      if (String(p.phone || "").includes(needle.replace(/\D/g, "")) && needle.replace(/\D/g, "").length >= 4) return true;
+      if (p.billNos.some((no) => String(no || "").toLowerCase().includes(needle))) return true;
+      return false;
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (sort === "spent-desc") return b.totalSpent - a.totalSpent || b.totalBills - a.totalBills;
+    if (sort === "bills-desc") return b.totalBills - a.totalBills || b.totalSpent - a.totalSpent;
+    if (sort === "name") return String(a.name).localeCompare(String(b.name));
+    return new Date(b.lastBillAt || 0).getTime() - new Date(a.lastBillAt || 0).getTime();
+  });
+
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / safeLimit));
+  const clampedPage = Math.min(safePage, pages);
+  const start = (clampedPage - 1) * safeLimit;
+  const items = rows.slice(start, start + safeLimit).map((p) => ({
+    key: p.key,
+    name: p.name,
+    phone: p.phone,
+    phoneMasked: p.phoneMasked,
+    customerCode: null,
+    address: null,
+    customerType: p.customerType,
+    matchStatus: p.matchStatus,
+    loyaltyEligible: p.loyaltyEligible,
+    totalBills: p.totalBills,
+    totalSpent: p.totalSpent,
+    totalDiscounts: p.totalDiscounts,
+    firstBillAt: p.firstBillAt,
+    lastBillAt: p.lastBillAt,
+    latestBillNo: p.billNos[0] || "",
+  }));
+
+  return {
+    items,
+    total,
+    page: clampedPage,
+    limit: safeLimit,
+    pages,
+    totalBillsIndexed: index.totalBills,
+    walkInBillsCount: index.walkInBillsCount,
+    source: "AD_STYLES2026 (adstyle_customer_ro, read-only)",
+    missingApprovedFields: [...MISSING_APPROVED_FIELDS],
+  };
+}
+
+/** Admin-only full Sigma customer profile with paginated chronological bills. */
+export async function getSigmaCustomerProfile(
+  profileKey,
+  { page = 1, limit = 15 } = {},
+  options = {},
+) {
+  const key = String(profileKey || "").trim();
+  if (!/^sc-[a-f0-9]{16}$/i.test(key)) return null;
+  const index = await loadSigmaCustomerIndex(options);
+  const profile = index.adminProfilesByKey?.get(key.toLowerCase());
+  if (!profile) return null;
+
+  const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 15), 1), 100);
+  const safePage = Math.max(Math.trunc(Number(page) || 1), 1);
+  const total = profile.bills.length;
+  const pages = Math.max(1, Math.ceil(total / safeLimit));
+  const clampedPage = Math.min(safePage, pages);
+  const start = (clampedPage - 1) * safeLimit;
+
+  return {
+    customer: {
+      key: profile.key,
+      name: profile.name,
+      phone: profile.phone,
+      phoneMasked: profile.phoneMasked,
+      customerCode: null,
+      address: null,
+      customerType: profile.customerType,
+      matchStatus: profile.matchStatus,
+      loyaltyEligible: profile.loyaltyEligible,
+      source: profile.source,
+      missingApprovedFields: profile.missingApprovedFields,
+    },
+    summary: {
+      totalBills: profile.totalBills,
+      totalSpent: profile.totalSpent,
+      totalDiscounts: profile.totalDiscounts,
+      averageBillValue: profile.totalBills ? round2(profile.totalSpent / profile.totalBills) : 0,
+      firstBillAt: profile.firstBillAt,
+      lastBillAt: profile.lastBillAt,
+      distinctPurchaseDatesCount: profile.purchaseDates.length,
+      purchaseDates: profile.purchaseDates,
+      discountedBillsCount: profile.discountHistory.length,
+    },
+    discountHistory: profile.discountHistory.slice(0, 50),
+    bills: {
+      items: profile.bills.slice(start, start + safeLimit),
+      total,
+      page: clampedPage,
+      limit: safeLimit,
+      pages,
+    },
   };
 }
 
