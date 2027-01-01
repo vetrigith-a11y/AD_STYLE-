@@ -658,6 +658,17 @@ export async function offlineBillDetail(
              CAST(ISNULL(f.PointsDiscount, 0) AS decimal(19,2)) AS pointsDiscount,
              CAST(ISNULL(f.OtherCharge, 0) AS decimal(19,2)) AS otherCharges,
              CAST(ISNULL(f.ReturnNetAmount, 0) AS decimal(19,2)) AS returns,
+             f.TaxType AS taxType,
+             CAST(ISNULL(f.GST, 0) AS decimal(19,2)) AS gst,
+             CAST(ISNULL(f.CGST, 0) AS decimal(19,2)) AS cgst,
+             CAST(ISNULL(f.SGST, 0) AS decimal(19,2)) AS sgst,
+             CAST(ISNULL(f.IGST, 0) AS decimal(19,2)) AS igst,
+             CAST(ISNULL(f.Cess, 0) AS decimal(19,2)) AS cess,
+             CAST(ISNULL(f.ReturnGST, 0) AS decimal(19,2)) AS returnGst,
+             CAST(ISNULL(f.ReturnCGST, 0) AS decimal(19,2)) AS returnCgst,
+             CAST(ISNULL(f.ReturnSGST, 0) AS decimal(19,2)) AS returnSgst,
+             CAST(ISNULL(f.ReturnIGST, 0) AS decimal(19,2)) AS returnIgst,
+             CAST(ISNULL(f.ReturnCess, 0) AS decimal(19,2)) AS returnCess,
              CAST(ISNULL(f.NetInvoiceAmount, 0) AS decimal(19,2)) AS netInvoiced,
              CAST(ISNULL(f.InvoiceAmount, 0) AS decimal(19,2)) AS invoiceAmount,
              CAST(ISNULL(f.RoundedOff, 0) AS decimal(19,2)) AS roundedOff,
@@ -687,6 +698,17 @@ export async function offlineBillDetail(
              CAST(ISNULL(s.InclusivePrice, 0) AS decimal(19,2)) AS inclusivePrice,
              CAST(ISNULL(s.MRP, 0) AS decimal(19,2)) AS mrp,
              CAST(ISNULL(s.NetAmount, 0) AS decimal(19,2)) AS lineNetAmount,
+             s.HSNCode AS hsnCode,
+             s.InclusiveType AS inclusiveType,
+             CAST(ISNULL(s.BeforeGst, 0) AS decimal(19,2)) AS beforeGst,
+             CAST(ISNULL(s.GSTPercentage, 0) AS decimal(19,2)) AS gstPercent,
+             CAST(ISNULL(s.GSTNetAmount, 0) AS decimal(19,2)) AS gstNetAmount,
+             CAST(ISNULL(s.CGSTPer, 0) AS decimal(19,2)) AS cgstPercent,
+             CAST(ISNULL(s.CGSTNetAmount, 0) AS decimal(19,2)) AS cgstNetAmount,
+             CAST(ISNULL(s.SGSTPer, 0) AS decimal(19,2)) AS sgstPercent,
+             CAST(ISNULL(s.SGSTNetAmount, 0) AS decimal(19,2)) AS sgstNetAmount,
+             CAST(ISNULL(s.IGSTPer, 0) AS decimal(19,2)) AS igstPercent,
+             CAST(ISNULL(s.IGSTNetAmount, 0) AS decimal(19,2)) AS igstNetAmount,
              s.Comments5 AS ledgerColour,
              s.Comments6 AS ledgerSize
       FROM dbo.Trans_Inventory_SOM s
@@ -721,6 +743,7 @@ export async function offlineBillDetail(
 
   const items = exactLines.map((r, index) => {
     const isReturn = String(r.Type || "").toLowerCase() === "return";
+    const sign = isReturn ? -1 : 1;
     const qty = isReturn ? n(r.inputQty || r.qty) : n(r.outputQty || r.qty);
     const unitPrice = round2(r.inclusivePrice || r.price || r.mrp);
     const lineTotal = round2(r.lineNetAmount || (qty * unitPrice));
@@ -729,6 +752,22 @@ export async function offlineBillDetail(
     const rawLedgerSize = cleanAttr(r.ledgerSize);
     const size = isRealSize(rawMasterSize) ? rawMasterSize : isRealSize(rawLedgerSize) ? rawLedgerSize : "";
     const colour = cleanAttr(batch?.Colour) || cleanAttr(r.ledgerColour);
+    const hsnCode = cleanAttr(r.hsnCode);
+    const gstPercent = round2(r.gstPercent);
+    const hasLineTax = r.beforeGst != null || r.gstPercent != null || r.gstNetAmount != null;
+    const tax = hasLineTax ? {
+      hsnCode,
+      inclusive: r.inclusiveType === true || r.inclusiveType === 1,
+      taxableValue: sign * Math.abs(round2(r.beforeGst)),
+      gstPercent,
+      gstAmount: sign * Math.abs(round2(r.gstNetAmount)),
+      cgstPercent: round2(r.cgstPercent),
+      cgstAmount: sign * Math.abs(round2(r.cgstNetAmount)),
+      sgstPercent: round2(r.sgstPercent),
+      sgstAmount: sign * Math.abs(round2(r.sgstNetAmount)),
+      igstPercent: round2(r.igstPercent),
+      igstAmount: sign * Math.abs(round2(r.igstNetAmount)),
+    } : null;
     return {
       lineNo: index + 1,
       aid: r.AID,
@@ -738,14 +777,83 @@ export async function offlineBillDetail(
       name: cleanAttr(r.shortName) || cleanAttr(r.modelName) || r.productId || "Item",
       category: cleanAttr(r.category),
       batchNo: cleanAttr(r.batchNo),
+      hsnCode,
       size,
       colour,
       quantity: qty,
       mrp: round2(r.mrp),
       unitPrice,
       lineTotal: isReturn ? -Math.abs(lineTotal) : lineTotal,
+      ...(tax ? { tax } : {}),
     };
   });
+
+  // Build exact GST slab breakdown strictly from stored Sigma line values (zero invented tax math).
+  const slabMap = new Map();
+  let lineTaxableTotal = 0;
+  let hasAnyLineTax = false;
+  for (const item of items) {
+    if (!item.tax) continue;
+    if (item.tax.gstPercent > 0 || item.tax.gstAmount !== 0 || item.tax.taxableValue !== 0) {
+      hasAnyLineTax = true;
+    }
+    lineTaxableTotal = round2(lineTaxableTotal + item.tax.taxableValue);
+    const key = `${item.tax.gstPercent}|${item.tax.cgstPercent}|${item.tax.sgstPercent}|${item.tax.igstPercent}`;
+    const existing = slabMap.get(key) || {
+      gstPercent: item.tax.gstPercent,
+      cgstPercent: item.tax.cgstPercent,
+      sgstPercent: item.tax.sgstPercent,
+      igstPercent: item.tax.igstPercent,
+      taxableValue: 0,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      igstAmount: 0,
+      gstAmount: 0,
+      lineCount: 0,
+    };
+    existing.taxableValue = round2(existing.taxableValue + item.tax.taxableValue);
+    existing.cgstAmount = round2(existing.cgstAmount + item.tax.cgstAmount);
+    existing.sgstAmount = round2(existing.sgstAmount + item.tax.sgstAmount);
+    existing.igstAmount = round2(existing.igstAmount + item.tax.igstAmount);
+    existing.gstAmount = round2(existing.gstAmount + item.tax.gstAmount);
+    existing.lineCount += 1;
+    slabMap.set(key, existing);
+  }
+  const gstSlabs = [...slabMap.values()].sort((a, b) => a.gstPercent - b.gstPercent);
+  const headerGst = round2(h.gst);
+  const headerCgst = round2(h.cgst);
+  const headerSgst = round2(h.sgst);
+  const headerIgst = round2(h.igst);
+  const headerCess = round2(h.cess);
+  const returnGst = round2(h.returnGst);
+  const returnCgst = round2(h.returnCgst);
+  const returnSgst = round2(h.returnSgst);
+  const returnIgst = round2(h.returnIgst);
+  const returnCess = round2(h.returnCess);
+  const gstAvailable = Boolean(
+    hasAnyLineTax
+    || headerGst !== 0
+    || headerCgst !== 0
+    || headerSgst !== 0
+    || headerIgst !== 0
+    || returnGst !== 0,
+  );
+  const gst = {
+    available: gstAvailable,
+    taxType: cleanAttr(h.taxType) || (headerIgst !== 0 ? "Interstate" : "Local"),
+    taxableValue: hasAnyLineTax ? lineTaxableTotal : 0,
+    gstAmount: headerGst,
+    cgstAmount: headerCgst,
+    sgstAmount: headerSgst,
+    igstAmount: headerIgst,
+    cessAmount: headerCess,
+    returnGstAmount: returnGst,
+    returnCgstAmount: returnCgst,
+    returnSgstAmount: returnSgst,
+    returnIgstAmount: returnIgst,
+    returnCessAmount: returnCess,
+    slabs: gstSlabs,
+  };
 
   const discount1 = round2(h.discount1);
   const discount2 = round2(h.discount2);
@@ -783,6 +891,7 @@ export async function offlineBillDetail(
     invoiceAmount,
     roundingDelta: round2(netInvoiced - invoiceAmount),
     total: netInvoiced,
+    gst,
     revenueField: OFFLINE_REVENUE_FIELD,
     payments,
     customer: {

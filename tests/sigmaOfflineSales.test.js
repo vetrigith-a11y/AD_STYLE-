@@ -791,6 +791,65 @@ describe("Sigma offline historical sales service", () => {
     assert.equal(await offlineBillDetail("SIB-999", { query }), null);
   });
 
+  it("returns exact Sigma GST, CGST, SGST, HSN and rate-slab breakup for offlineBillDetail without inventing values", async () => {
+    const mockQuery = async (text) => {
+      if (/FROM dbo\.Trans_Inventory_Finance/.test(text)) {
+        return [{
+          ID: 12000, VNo: "SIB-970", FormName: "Sales", Type: "Bill",
+          Date: "2027-01-01T00:00:00Z", SaveDate: "2027-01-01T12:06:00Z", BillType: "Cash Bill",
+          gross: 1099.01, discount1: 0, discount2: 0, pointsDiscount: 0, otherCharges: 0, returns: 0,
+          taxType: "Local", gst: 52.33, cgst: 26.17, sgst: 26.17, igst: 0, cess: 0,
+          returnGst: 0, returnCgst: 0, returnSgst: 0, returnIgst: 0, returnCess: 0,
+          netInvoiced: 1099.01, invoiceAmount: 1099, roundedOff: -0.01,
+          cash: 1099, card: 0, gpay: 0, paytm: 0, phonepay: 0, cheque: 0, swipe: 0, loan: 0,
+        }];
+      }
+      if (/FROM dbo\.Trans_Inventory_SOM/.test(text)) {
+        return [
+          {
+            AID: 89119, VNO: "SIB-970", Type: "Bill", productId: "BA-3777",
+            shortName: "Paper Bag", modelName: "Paper Bag", category: "Bag", batchNo: "",
+            qty: 1, inputQty: 0, outputQty: 1, price: 0.01, inclusivePrice: 0.01, mrp: 16, lineNetAmount: 0.01,
+            hsnCode: "4819", inclusiveType: true, beforeGst: 0.01,
+            gstPercent: 18, gstNetAmount: 0, cgstPercent: 9, cgstNetAmount: 0, sgstPercent: 9, sgstNetAmount: 0, igstPercent: 0, igstNetAmount: 0,
+            ledgerColour: "White", ledgerSize: "",
+          },
+          {
+            AID: 89120, VNO: "SIB-970", Type: "Bill", productId: "BA-3458",
+            shortName: "SIKETU-COOLWALK-18", modelName: "COOLWALK", category: "Footwear", batchNo: "",
+            qty: 1, inputQty: 0, outputQty: 1, price: 1046.67, inclusivePrice: 1099, mrp: 1099, lineNetAmount: 1099,
+            hsnCode: "640411", inclusiveType: true, beforeGst: 1046.67,
+            gstPercent: 5, gstNetAmount: 52.33, cgstPercent: 2.5, cgstNetAmount: 26.17, sgstPercent: 2.5, sgstNetAmount: 26.17, igstPercent: 0, igstNetAmount: 0,
+            ledgerColour: "BROWN/CRM", ledgerSize: "",
+          },
+        ];
+      }
+      return [];
+    };
+
+    const bill = await offlineBillDetail("SIB-970", { query: mockQuery });
+    assert.equal(bill.gst.available, true);
+    assert.equal(bill.gst.taxType, "Local");
+    assert.equal(bill.gst.taxableValue, 1046.68);
+    assert.equal(bill.gst.gstAmount, 52.33);
+    assert.equal(bill.gst.cgstAmount, 26.17);
+    assert.equal(bill.gst.sgstAmount, 26.17);
+    assert.equal(bill.gst.igstAmount, 0);
+    assert.equal(bill.gst.slabs.length, 2);
+    assert.equal(bill.gst.slabs[0].gstPercent, 5);
+    assert.equal(bill.gst.slabs[0].taxableValue, 1046.67);
+    assert.equal(bill.gst.slabs[0].cgstAmount, 26.17);
+    assert.equal(bill.gst.slabs[0].sgstAmount, 26.17);
+    assert.equal(bill.gst.slabs[1].gstPercent, 18);
+    assert.equal(bill.gst.slabs[1].taxableValue, 0.01);
+    assert.equal(bill.items[0].hsnCode, "4819");
+    assert.equal(bill.items[1].hsnCode, "640411");
+    assert.equal(bill.items[1].tax.gstPercent, 5);
+    assert.equal(bill.netInvoiced, 1099.01);
+    assert.equal(bill.invoiceAmount, 1099);
+    assert.equal(bill.roundedOff, -0.01);
+  });
+
   it("exposes offline bill routes with exact billNo validation and zero PII in sigma.js", async () => {
     const src = await readFile(new URL("../server/src/routes/sigma.js", import.meta.url), "utf8");
     assert.match(src, /router\.get\("\/bills"/);
