@@ -14,6 +14,7 @@ import { discountPercentFor, loadSigmaCustomerIndex } from "../services/sigmaCus
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
 import * as sigma from "../services/sigma.js";
 import * as offlineSales from "../services/sigmaOfflineSales.js";
+import * as profitAnalytics from "../services/sigmaProfitAnalytics.js";
 import {
   addCode, codesForSigmaIds, deleteCode, isMissingCodesTable, isWebDbUnavailable, productsBySigmaIds, sigmaIdsForCode,
 } from "../services/webDb.js";
@@ -461,6 +462,31 @@ router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
 /* Manual bill-to-customer linking stays disabled until sql/migrations/006-offline-bill-links.sql is approved & applied (never writes to Sigma). */
 router.post("/bills/:billNo/link", can("customers:write"), (_req, res) => res.status(503).json({
   error: "Offline bill customer linking requires the approved dbo.OfflineBillCustomerLinks migration in AD_STYLE_COMMERCE (Sigma remains read-only).",
+}));
+
+/* ---------- product intelligence (owner/manager only — purchase cost & profit) ---------- */
+const productIntelQuery = z.object({
+  search: z.string().max(100).optional().default(""),
+  category: z.string().max(64).optional().default(""),
+  stock: z.enum(["all", "in", "zero", "negative"]).default("all"),
+  costStatus: z.enum(["all", "purchase_verified", "opening_stock_estimate", "cost_unavailable", "multi_rate", "profitable", "loss"]).default("all"),
+  sort: z.enum([
+    "profit-desc", "profit-asc", "margin-desc", "margin-asc",
+    "purchase-desc", "purchase-asc", "sales-desc", "sales-asc",
+    "stock-desc", "stock-value-desc", "name", "id",
+  ]).default("profit-desc"),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+}).passthrough();
+
+router.get("/product-intelligence", can("reports:read"), validate(productIntelQuery, "query"), sigmaRoute(async (req, res) => {
+  res.json(await profitAnalytics.listProductIntelligence(req.q));
+}));
+
+router.get("/product-intelligence/:id", can("reports:read"), sigmaRoute(async (req, res) => {
+  const detail = await profitAnalytics.getProductIntelligenceDetail(req.params.id);
+  if (!detail) throw notFound("Product");
+  res.json(detail);
 }));
 
 /* ---------- product mapping is a SQL business-data workflow ---------- */
