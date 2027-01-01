@@ -1,9 +1,11 @@
+import { AD_STYLES_PATH } from "./adStylesPath.js";
+
 /**
- * AD Styles branded pure-JS PDF 1.4 bill generator (zero external dependencies).
- * Matches the AD Styles storefront aesthetic (obsidian #12100e + crimson #e33b35 + orange #ff6514),
- * uses accurate Type-1 Helvetica/Courier width estimates (zero clipped columns), and includes full
- * Discount Breakdown + GST/Tax details (using Store Settings GSTIN when configured — never inventing
- * fake GST percentages or CGST/SGST splits).
+ * AD Styles branded pure-JS PDF 1.4 bill generator matching the live OfflineInvoice design 1:1:
+ * - Renders the official AD Styles vector SVG wordmark natively as crisp PDF vector paths.
+ * - Rounded cards, obsidian header banner, signature crimson -> orange stripe, rounded white bill pill.
+ * - Displays REAL Sigma GST / CGST / SGST / IGST / HSN / Taxable Value breakup verbatim when present.
+ * - Falls back honestly to "GST included in price; detailed tax breakup unavailable" when absent.
  */
 
 const PAGE_W = 595.28; // A4 pt
@@ -28,7 +30,6 @@ function pdfEscape(input) {
     .replace(/\)/g, "\\)");
 }
 
-/** Approximate glyph width (em units) for Helvetica / Helvetica-Bold / Courier so right-alignment never clips. */
 function measureText(str, size, font = "F1") {
   const text = String(str ?? "");
   if (font === "F3") return text.length * size * 0.6;
@@ -50,6 +51,11 @@ function fmtRs(value) {
   const n = Number(value || 0);
   const abs = Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return `${n < 0 ? "-" : ""}Rs. ${abs}`;
+}
+
+function fmtPct(value) {
+  const n = Number(value || 0);
+  return Number.isInteger(n) ? `${n}%` : `${n.toFixed(1)}%`;
 }
 
 function fmtDate(value) {
@@ -90,6 +96,53 @@ function wrapLines(text, maxChars, maxLines = 2) {
   return out;
 }
 
+/** Converts an SVG path using M/L/C/Z commands into crisp PDF vector operators (even-odd fill). */
+let cachedLogoPdfOps = null;
+function getLogoPdfOps() {
+  if (cachedLogoPdfOps !== null) return cachedLogoPdfOps;
+  const tokens = AD_STYLES_PATH.match(/[MLCZmlcz]|-?\d*\.?\d+/g) || [];
+  const out = [];
+  let cmd = "";
+  let i = 0;
+  const num = () => Number(tokens[i++]).toFixed(2);
+  while (i < tokens.length) {
+    if (/^[MLCZmlcz]$/.test(tokens[i])) cmd = tokens[i++];
+    if (cmd === "M") {
+      out.push(`${num()} ${num()} m`);
+      cmd = "L";
+    } else if (cmd === "L") {
+      out.push(`${num()} ${num()} l`);
+    } else if (cmd === "C") {
+      out.push(`${num()} ${num()} ${num()} ${num()} ${num()} ${num()} c`);
+    } else if (cmd === "Z" || cmd === "z") {
+      out.push("h");
+      cmd = "";
+    } else {
+      i += 1;
+    }
+  }
+  cachedLogoPdfOps = out.join(" ");
+  return cachedLogoPdfOps;
+}
+
+/** Builds a PDF rounded rectangle path (`mode`: 'f' fill, 'S' stroke, 'B' fill+stroke). */
+function roundRectPath(x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  const k = rad * 0.5522847498;
+  return [
+    `${(x + rad).toFixed(2)} ${y.toFixed(2)} m`,
+    `${(x + w - rad).toFixed(2)} ${y.toFixed(2)} l`,
+    `${(x + w - rad + k).toFixed(2)} ${y.toFixed(2)} ${(x + w).toFixed(2)} ${(y + rad - k).toFixed(2)} ${(x + w).toFixed(2)} ${(y + rad).toFixed(2)} c`,
+    `${(x + w).toFixed(2)} ${(y + h - rad).toFixed(2)} l`,
+    `${(x + w).toFixed(2)} ${(y + h - rad + k).toFixed(2)} ${(x + w - rad + k).toFixed(2)} ${(y + h).toFixed(2)} ${(x + w - rad).toFixed(2)} ${(y + h).toFixed(2)} c`,
+    `${(x + rad).toFixed(2)} ${(y + h).toFixed(2)} l`,
+    `${(x + rad - k).toFixed(2)} ${(y + h).toFixed(2)} ${x.toFixed(2)} ${(y + h - rad + k).toFixed(2)} ${x.toFixed(2)} ${(y + h - rad).toFixed(2)} c`,
+    `${x.toFixed(2)} ${(y + rad).toFixed(2)} l`,
+    `${x.toFixed(2)} ${(y + rad - k).toFixed(2)} ${(x + rad - k).toFixed(2)} ${y.toFixed(2)} ${(x + rad).toFixed(2)} ${y.toFixed(2)} c`,
+    "h",
+  ].join(" ");
+}
+
 export function buildBillPdfBytes(bill, store = null) {
   const isOffline = bill?.channel === "offline";
   const refNo = String((isOffline ? bill?.billNo : bill?.orderNumber) || "BILL");
@@ -111,8 +164,11 @@ export function buildBillPdfBytes(bill, store = null) {
   const invoiceAmt = isOffline ? Number(bill?.invoiceAmount ?? grandTotal) : grandTotal;
   const roundingDelta = isOffline ? Number(bill?.roundingDelta || 0) : 0;
 
-  const storeName = String(store?.storeName || "AD STYLES").toUpperCase();
-  const storeTagline = String(store?.tagline || "Step into Style  |  Tiruchirappalli");
+  const gst = isOffline && bill?.gst?.available ? bill.gst : null;
+  const gstSlabs = Array.isArray(gst?.slabs) ? gst.slabs : [];
+
+  const storeName = String(store?.storeName || "AD STYLE").toUpperCase();
+  const storeTagline = String(store?.tagline || "Men's Wear & Footwear");
   const storeGstin = String(store?.gstin || "").trim();
   const storeContact = [store?.phone, store?.email].filter(Boolean).join("  |  ");
   const storeAddress = String(store?.address || "").replace(/\s+/g, " ").trim();
@@ -121,9 +177,7 @@ export function buildBillPdfBytes(bill, store = null) {
     ? (bill?.customer?.name || bill?.customerLabel || "Walk-in Customer")
     : (bill?.customerSnapshot?.name || "Customer");
   const customerName = cleanCustomerName(rawCustName, isOffline ? "Walk-in Customer" : "Customer");
-  const customerPhone = isOffline
-    ? (bill?.customer?.phone || "")
-    : (bill?.customerSnapshot?.phone || "");
+  const customerPhone = isOffline ? (bill?.customer?.phone || "") : (bill?.customerSnapshot?.phone || "");
   const customerType = isOffline
     ? (bill?.customer?.customerType || (bill?.customer?.linked ? "Shop Customer" : "Walk-in Customer"))
     : "Online Customer";
@@ -145,7 +199,7 @@ export function buildBillPdfBytes(bill, store = null) {
     y = PAGE_H - MARGIN;
   };
 
-  const text = (str, x, posY, { font = "F1", size = 9, color = [0.1, 0.09, 0.08] } = {}) => {
+  const text = (str, x, posY, { font = "F1", size = 9, color = [0.09, 0.08, 0.07] } = {}) => {
     const [r, g, b] = color;
     ops.push(`${r} ${g} ${b} rg BT /${font} ${size} Tf 1 0 0 1 ${x.toFixed(2)} ${posY.toFixed(2)} Tm (${pdfEscape(str)}) Tj ET`);
   };
@@ -153,271 +207,328 @@ export function buildBillPdfBytes(bill, store = null) {
     const w = measureText(str, opts.size || 9, opts.font || "F1");
     text(str, Math.max(MARGIN, rightX - w), posY, opts);
   };
-  const line = (x1, y1, x2, y2, [r, g, b] = [0.85, 0.82, 0.79], width = 0.6) => {
+  const line = (x1, y1, x2, y2, [r, g, b] = [0.89, 0.86, 0.83], width = 0.6) => {
     ops.push(`${width} w ${r} ${g} ${b} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`);
+  };
+  const roundFill = (x, posY, w, h, r, [cr, cg, cb]) => {
+    ops.push(`${cr} ${cg} ${cb} rg ${roundRectPath(x, posY, w, h, r)} f`);
+  };
+  const roundStroke = (x, posY, w, h, r, [cr, cg, cb], width = 0.65) => {
+    ops.push(`${width} w ${cr} ${cg} ${cb} RG ${roundRectPath(x, posY, w, h, r)} S`);
   };
   const rectFill = (x, posY, w, h, r, g, b) => {
     ops.push(`${r} ${g} ${b} rg ${x.toFixed(2)} ${posY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
   };
-  const rectStroke = (x, posY, w, h, [r, g, b] = [0.85, 0.82, 0.79], width = 0.6) => {
-    ops.push(`${width} w ${r} ${g} ${b} RG ${x.toFixed(2)} ${posY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S`);
-  };
 
   const ensureSpace = (needed) => {
-    if (y - needed < MARGIN + 42) {
+    if (y - needed < MARGIN + 36) {
       pushPage();
       rectFill(MARGIN, y - 4, CONTENT_W, 3, 0.89, 0.23, 0.21);
       text(`${storeName}  -  ${refNo} (continued)`, MARGIN, y - 18, { font: "F2", size: 9.5, color: [0.22, 0.2, 0.18] });
       y -= 28;
-      line(MARGIN, y, PAGE_W - MARGIN, y, [0.85, 0.82, 0.79], 0.6);
+      line(MARGIN, y, PAGE_W - MARGIN, y, [0.86, 0.83, 0.8], 0.6);
       y -= 14;
     }
   };
 
-  // === AD STYLES STOREFRONT BRAND HEADER ===
-  const hdrH = storeAddress || storeContact ? 82 : 68;
-  rectFill(MARGIN, y - hdrH, CONTENT_W, hdrH, 0.08, 0.07, 0.06); // Obsidian #14120f
-  // Signature crimson -> fiery orange storefront stripe
-  rectFill(MARGIN, y - hdrH, CONTENT_W * 0.55, 4, 0.89, 0.23, 0.21); // #e33b35
-  rectFill(MARGIN + CONTENT_W * 0.55, y - hdrH, CONTENT_W * 0.45, 4, 1.0, 0.4, 0.08); // #ff6514
+  // === OFFICIAL AD STYLES OBSIDIAN HEADER BANNER (matches OfflineInvoice.jsx 1:1) ===
+  const hdrH = storeAddress || storeContact ? 92 : 76;
+  const hdrY = y - hdrH;
+  roundFill(MARGIN, hdrY, CONTENT_W, hdrH, 12, [0.075, 0.068, 0.06]);
+  // Signature crimson -> fiery orange storefront stripe along bottom
+  rectFill(MARGIN + 2, hdrY, (CONTENT_W - 4) * 0.45, 3.5, 0.89, 0.23, 0.21);
+  rectFill(MARGIN + 2 + (CONTENT_W - 4) * 0.45, hdrY, (CONTENT_W - 4) * 0.35, 3.5, 1.0, 0.4, 0.08);
+  rectFill(MARGIN + 2 + (CONTENT_W - 4) * 0.8, hdrY, (CONTENT_W - 4) * 0.2, 3.5, 1.0, 0.54, 0.16);
 
-  // Crimson brand emblem pill + wordmark
-  rectFill(MARGIN + 14, y - 36, 28, 22, 0.82, 0.2, 0.18);
-  text("AD", MARGIN + 19.5, y - 29.5, { font: "F2", size: 11.5, color: [1, 1, 1] });
-  text(storeName, MARGIN + 50, y - 31, { font: "F2", size: 19, color: [1, 1, 1] });
-  text(storeTagline, MARGIN + 14, y - 47, { font: "F1", size: 8.2, color: [0.82, 0.79, 0.76] });
-  if (storeAddress) {
-    text(truncateText(storeAddress, 62), MARGIN + 14, y - 59, { font: "F1", size: 7.4, color: [0.68, 0.65, 0.62] });
-  }
-  if (storeContact) {
-    text(truncateText(storeContact, 62), MARGIN + 14, y - (storeAddress ? 70 : 59), { font: "F1", size: 7.4, color: [0.75, 0.72, 0.69] });
-  }
+  // Frosted-glass badge with official AD Styles vector logo
+  const badgeX = MARGIN + 18;
+  const badgeW = 108;
+  const badgeH = 40;
+  const badgeY = y - 18 - badgeH;
+  roundFill(badgeX, badgeY, badgeW, badgeH, 10, [0.15, 0.14, 0.13]);
+  roundStroke(badgeX, badgeY, badgeW, badgeH, 10, [0.28, 0.26, 0.24], 0.8);
+  // Transform SVG viewBox (0 -4 654 192) inside badge with Y flipped
+  const logoScale = 0.14;
+  const logoDrawW = 654 * logoScale;
+  const logoDrawH = 192 * logoScale;
+  const logoTx = badgeX + (badgeW - logoDrawW) / 2;
+  const logoTy = badgeY + (badgeH + logoDrawH) / 2 - 1.2;
+  ops.push(`q ${logoScale.toFixed(4)} 0 0 ${(-logoScale).toFixed(4)} ${logoTx.toFixed(2)} ${logoTy.toFixed(2)} cm 0.86 0.22 0.20 rg ${getLogoPdfOps()} f* Q`);
 
-  // Right-side clean bill badge
-  const pillW = 132;
-  const pillX = PAGE_W - MARGIN - pillW - 14;
-  rectFill(pillX, y - 52, pillW, 38, 1, 1, 1);
-  rectFill(pillX, y - 52, 4, 38, 1.0, 0.4, 0.08);
-  textRight(isOffline ? "SHOP BILL" : "TAX INVOICE", pillX + pillW - 10, y - 28, { font: "F2", size: 11, color: [0.82, 0.2, 0.18] });
-  textRight(refNo, pillX + pillW - 10, y - 43, { font: "F3", size: 10, color: [0.12, 0.1, 0.09] });
-  if (storeGstin) {
-    textRight(`GSTIN: ${storeGstin}`, PAGE_W - MARGIN - 14, y - 66, { font: "F2", size: 7.4, color: [0.92, 0.88, 0.84] });
-  }
+  // Wordmark + tagline beside the official logo badge
+  const wordX = badgeX + badgeW + 14;
+  text(storeName, wordX, y - 36, { font: "F2", size: 17, color: [1, 1, 1] });
+  text(truncateText(storeTagline, 40), wordX, y - 50, { font: "F1", size: 8.5, color: [0.84, 0.81, 0.78] });
+  if (storeAddress) text(truncateText(storeAddress, 62), badgeX, y - 70, { font: "F1", size: 7.4, color: [0.7, 0.67, 0.64] });
+  if (storeContact) text(truncateText(storeContact, 62), badgeX, y - (storeAddress ? 81 : 70), { font: "F1", size: 7.4, color: [0.78, 0.75, 0.72] });
 
-  y -= hdrH + 14;
+  // Rounded white SHOP BILL pill on the right
+  const pillW = 112;
+  const pillH = 42;
+  const pillX = PAGE_W - MARGIN - pillW - 18;
+  const pillY = y - 17 - pillH;
+  roundFill(pillX, pillY, pillW, pillH, 9, [1, 1, 1]);
+  rectFill(pillX + 1, pillY + 6, 3.5, pillH - 12, 1.0, 0.4, 0.08);
+  textRight(isOffline ? "SHOP BILL" : "TAX INVOICE", pillX + pillW - 12, pillY + 26, { font: "F2", size: 8.5, color: [0.86, 0.22, 0.2] });
+  textRight(refNo, pillX + pillW - 12, pillY + 11, { font: "F3", size: 10.5, color: [0.08, 0.07, 0.06] });
+  if (storeGstin) textRight(`GSTIN: ${storeGstin}`, PAGE_W - MARGIN - 18, hdrY + 10, { font: "F2", size: 7.2, color: [0.92, 0.89, 0.85] });
 
-  // === QUICK META BAR ===
-  text(`Bill No.: ${refNo}`, MARGIN, y, { font: "F2", size: 9, color: [0.12, 0.1, 0.09] });
-  text(`Date: ${dateText}`, MARGIN + 135, y, { font: "F1", size: 8.6, color: [0.28, 0.25, 0.22] });
-  textRight(
-    `${isOffline ? (bill?.billType || "Cash Bill") : "Online Order"}  |  ${isOffline ? "Physical Store" : "Website"}`,
-    PAGE_W - MARGIN,
-    y,
-    { font: "F2", size: 8.2, color: [0.55, 0.22, 0.12] },
-  );
-  y -= 12;
-  line(MARGIN, y, PAGE_W - MARGIN, y, [0.88, 0.85, 0.82], 0.7);
+  y = hdrY - 14;
+
+  // === META BAR ===
+  text("Bill No.: ", MARGIN, y, { font: "F2", size: 8.8, color: [0.1, 0.09, 0.08] });
+  text(refNo, MARGIN + measureText("Bill No.: ", 8.8, "F2"), y, { font: "F3", size: 8.8, color: [0.1, 0.09, 0.08] });
+  text(`Date: ${dateText}`, MARGIN + 128, y, { font: "F1", size: 8.5, color: [0.28, 0.25, 0.22] });
+  const chipText = `${isOffline ? (bill?.billType || "Cash Bill") : "Online Order"}  |  ${isOffline ? "Physical Store" : "Website"}`;
+  const chipW = measureText(chipText, 7.6, "F2") + 16;
+  roundFill(PAGE_W - MARGIN - chipW, y - 4, chipW, 15, 7.5, [1.0, 0.945, 0.918]);
+  text(chipText, PAGE_W - MARGIN - chipW + 8, y + 0.5, { font: "F2", size: 7.6, color: [0.76, 0.25, 0.05] });
+  y -= 14;
+  line(MARGIN, y, PAGE_W - MARGIN, y, [0.9, 0.88, 0.85], 0.7);
   y -= 14;
 
-  // === CUSTOMER & PAYMENT CARDS (2 CLEAN BOXES) ===
+  // === ROUNDED CUSTOMER & PAYMENT CARDS ===
   const gap = 12;
   const halfW = (CONTENT_W - gap) / 2;
-  const cardH = 60;
-
-  // Left: Customer card
-  rectFill(MARGIN, y - cardH, halfW, cardH, 0.975, 0.968, 0.96);
-  rectStroke(MARGIN, y - cardH, halfW, cardH, [0.89, 0.86, 0.83], 0.6);
-  text("CUSTOMER DETAILS", MARGIN + 11, y - 13, { font: "F2", size: 7, color: [0.5, 0.45, 0.4] });
-  text(truncateText(customerName, 34), MARGIN + 11, y - 28, { font: "F2", size: 10.5, color: [0.08, 0.07, 0.06] });
-  text(`Type: ${customerType}`, MARGIN + 11, y - 41, { font: "F1", size: 8, color: [0.32, 0.29, 0.26] });
+  const cardH = 62;
+  roundFill(MARGIN, y - cardH, halfW, cardH, 9, [0.98, 0.974, 0.968]);
+  roundStroke(MARGIN, y - cardH, halfW, cardH, 9, [0.9, 0.88, 0.85], 0.65);
+  text("CUSTOMER DETAILS", MARGIN + 12, y - 14, { font: "F2", size: 7, color: [0.48, 0.44, 0.4] });
+  text(truncateText(customerName, 34), MARGIN + 12, y - 29, { font: "F2", size: 11, color: [0.08, 0.07, 0.06] });
+  text(`Type: ${customerType}`, MARGIN + 12, y - 42, { font: "F1", size: 7.8, color: [0.34, 0.31, 0.28] });
   text(
     customerPhone ? `Mobile: ${customerPhone}${customerCode ? `  |  Code: ${customerCode}` : ""}` : "Mobile: Not recorded",
-    MARGIN + 11,
-    y - 52,
-    { font: "F1", size: 8, color: [0.32, 0.29, 0.26] },
+    MARGIN + 12,
+    y - 53,
+    { font: "F1", size: 7.8, color: [0.34, 0.31, 0.28] },
   );
 
-  // Right: Payment & Tax Info card
-  const rightX = MARGIN + halfW + gap;
-  rectFill(rightX, y - cardH, halfW, cardH, 0.975, 0.968, 0.96);
-  rectStroke(rightX, y - cardH, halfW, cardH, [0.89, 0.86, 0.83], 0.6);
-  text("PAYMENT & TAX INFO", rightX + 11, y - 13, { font: "F2", size: 7, color: [0.5, 0.45, 0.4] });
-  text(truncateText(paymentSummary, 38), rightX + 11, y - 28, { font: "F2", size: 9, color: [0.1, 0.09, 0.08] });
+  const rCardX = MARGIN + halfW + gap;
+  roundFill(rCardX, y - cardH, halfW, cardH, 9, [0.98, 0.974, 0.968]);
+  roundStroke(rCardX, y - cardH, halfW, cardH, 9, [0.9, 0.88, 0.85], 0.65);
+  text("PAYMENT & TAX INFO", rCardX + 12, y - 14, { font: "F2", size: 7, color: [0.48, 0.44, 0.4] });
+  text(truncateText(paymentSummary, 38), rCardX + 12, y - 29, { font: "F2", size: 9.6, color: [0.08, 0.07, 0.06] });
   text(
-    storeGstin ? `Store GSTIN: ${storeGstin}` : "Store GSTIN: Configure in Admin Settings",
-    rightX + 11,
-    y - 41,
-    { font: "F1", size: 7.8, color: [0.32, 0.29, 0.26] },
+    storeGstin ? `Store GSTIN: ${storeGstin}` : "Store GSTIN: Configure in Admin -> Settings",
+    rCardX + 12,
+    y - 42,
+    { font: "F1", size: 7.6, color: [0.34, 0.31, 0.28] },
   );
   text(
-    isOffline ? "GST included in price; detailed tax breakup unavailable" : `Payment status: ${String(bill?.payment?.status || "paid").toUpperCase()}`,
-    rightX + 11,
-    y - 52,
-    { font: "F1", size: 6.9, color: [0.42, 0.39, 0.36] },
+    gst
+      ? `Tax Type: ${gst.taxType}  |  Total GST: ${fmtRs(gst.gstAmount)}`
+      : (isOffline ? "GST included in price; detailed tax breakup unavailable" : `Payment status: ${String(bill?.payment?.status || "paid").toUpperCase()}`),
+    rCardX + 12,
+    y - 53,
+    { font: gst ? "F2" : "F1", size: gst ? 7.6 : 6.9, color: gst ? [0.1, 0.42, 0.2] : [0.46, 0.43, 0.4] },
   );
 
-  y -= cardH + 16;
+  y -= cardH + 15;
 
-  // === ITEMIZED TABLE ===
+  // === ROUNDED DARK ITEMIZED TABLE ===
   const col = {
-    idx: MARGIN + 8,
+    idx: MARGIN + 9,
     product: MARGIN + 26,
-    code: MARGIN + 278,
-    qtyR: MARGIN + 372,
-    priceR: MARGIN + 444,
+    code: MARGIN + 258,
+    taxR: MARGIN + 356,
+    qtyR: MARGIN + 390,
+    rateR: MARGIN + 452,
     totalR: PAGE_W - MARGIN - 10,
   };
-  rectFill(MARGIN, y - 20, CONTENT_W, 22, 0.14, 0.12, 0.11);
-  text("#", col.idx, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  text("PRODUCT DESCRIPTION", col.product, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  text("CODE", col.code, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  textRight("QTY", col.qtyR, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  textRight("RATE", col.priceR, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  textRight("TOTAL", col.totalR, y - 13, { font: "F2", size: 7.6, color: [1, 1, 1] });
-  y -= 28;
+  roundFill(MARGIN, y - 22, CONTENT_W, 24, 7, [0.105, 0.095, 0.088]);
+  text("#", col.idx, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  text("PRODUCT DESCRIPTION", col.product, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  text("CODE / HSN", col.code, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  textRight("GST", col.taxR, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  textRight("QTY", col.qtyR, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  textRight("RATE", col.rateR, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  textRight("TOTAL", col.totalR, y - 13.5, { font: "F2", size: 7.4, color: [1, 1, 1] });
+  y -= 30;
 
   if (!items.length) {
-    text("No line items recorded on this bill.", MARGIN + 12, y - 6, { font: "F1", size: 9, color: [0.45, 0.42, 0.39] });
+    text("No line items recorded on this bill.", MARGIN + 12, y - 4, { font: "F1", size: 9, color: [0.45, 0.42, 0.39] });
     y -= 24;
   } else {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       const isReturn = item.type === "return";
       const attr = [item.size ? `Size ${item.size}` : "", item.colour || item.colorName || ""].filter(Boolean).join(" / ");
-      const lines = wrapLines(`${item.name || "Item"}${isReturn ? " [RETURN]" : ""}`, 40, 2);
-      const rowH = Math.max(22, lines.length * 10.5 + (attr ? 10 : 4) + 6);
+      const lines = wrapLines(`${item.name || "Item"}${isReturn ? " [RETURN]" : ""}`, 37, 2);
+      const hsn = item.hsnCode || item.tax?.hsnCode || "";
+      const rowH = Math.max(26, lines.length * 10.5 + (attr ? 9.5 : 4) + 6);
       ensureSpace(rowH + 6);
 
-      if (i % 2 === 1) {
-        rectFill(MARGIN, y - rowH + 10, CONTENT_W, rowH, 0.98, 0.975, 0.97);
-      }
+      if (i % 2 === 1) rectFill(MARGIN, y - rowH + 10, CONTENT_W, rowH, 0.982, 0.976, 0.97);
       text(String(item.lineNo || i + 1), col.idx, y, { font: "F1", size: 8.4, color: [0.42, 0.39, 0.36] });
       lines.forEach((ln, li) => {
-        text(ln, col.product, y - li * 10.5, { font: li === 0 ? "F2" : "F1", size: 8.4, color: isReturn ? [0.75, 0.15, 0.15] : [0.1, 0.09, 0.08] });
+        text(ln, col.product, y - li * 10.5, { font: li === 0 ? "F2" : "F1", size: 8.3, color: isReturn ? [0.75, 0.15, 0.15] : [0.09, 0.08, 0.07] });
       });
-      if (attr) {
-        text(truncateText(attr, 42), col.product, y - lines.length * 10.5, { font: "F1", size: 7.2, color: [0.48, 0.45, 0.42] });
+      if (attr) text(truncateText(attr, 38), col.product, y - lines.length * 10.5, { font: "F1", size: 7.2, color: [0.48, 0.45, 0.42] });
+
+      text(truncateText(item.sku || item.productId || "-", 14), col.code, y, { font: "F3", size: 7.6, color: [0.32, 0.29, 0.26] });
+      if (hsn) text(`HSN ${hsn}`, col.code, y - 9.5, { font: "F1", size: 6.7, color: [0.5, 0.47, 0.44] });
+
+      if (item.tax?.gstPercent > 0) {
+        textRight(fmtPct(item.tax.gstPercent), col.taxR, y, { font: "F2", size: 7.6, color: [0.12, 0.42, 0.22] });
+        if (item.tax.taxableValue !== 0) {
+          textRight(fmtRs(item.tax.gstAmount), col.taxR, y - 9.5, { font: "F1", size: 6.5, color: [0.48, 0.45, 0.42] });
+        }
+      } else {
+        textRight("-", col.taxR, y, { font: "F1", size: 7.8, color: [0.55, 0.52, 0.49] });
       }
-      text(truncateText(item.sku || item.productId || "-", 14), col.code, y, { font: "F3", size: 7.8, color: [0.35, 0.32, 0.29] });
-      textRight(String(Number(item.quantity || 0)), col.qtyR, y, { font: "F1", size: 8.4, color: [0.12, 0.1, 0.09] });
-      textRight(fmtRs(item.unitPrice), col.priceR, y, { font: "F1", size: 8.2, color: [0.28, 0.25, 0.22] });
+      textRight(String(Number(item.quantity || 0)), col.qtyR, y, { font: "F1", size: 8.3, color: [0.12, 0.1, 0.09] });
+      textRight(fmtRs(item.unitPrice), col.rateR, y, { font: "F1", size: 8.1, color: [0.28, 0.25, 0.22] });
       textRight(fmtRs(item.lineTotal), col.totalR, y, { font: "F2", size: 8.5, color: isReturn ? [0.75, 0.15, 0.15] : [0.08, 0.07, 0.06] });
 
       y -= rowH;
-      line(MARGIN, y + 10, PAGE_W - MARGIN, y + 10, [0.9, 0.88, 0.85], 0.45);
+      line(MARGIN, y + 10, PAGE_W - MARGIN, y + 10, [0.91, 0.89, 0.86], 0.45);
     }
   }
 
-  // === BOTTOM SUMMARY: DISCOUNT & GST DETAILS (LEFT) + TOTALS BOX (RIGHT) ===
-  y -= 8;
-  const blockH = 132;
-  ensureSpace(blockH + 24);
-  const leftBoxW = CONTENT_W * 0.50;
+  // === BOTTOM SUMMARY: DISCOUNT + REAL GST SLAB BREAKUP (LEFT) + GRAND TOTAL BOX (RIGHT) ===
+  y -= 10;
+  const slabRows = gstSlabs.length;
+  const blockH = Math.max(138, 108 + slabRows * 13 + (gst?.returnGstAmount ? 12 : 0));
+  ensureSpace(blockH + 28);
+
+  const leftBoxW = CONTENT_W * 0.54;
   const rightBoxW = CONTENT_W - leftBoxW - 14;
   const sumBoxX = MARGIN + leftBoxW + 14;
 
-  // Left card: Discount & GST Breakdown
-  rectFill(MARGIN, y - blockH, leftBoxW, blockH, 0.98, 0.975, 0.968);
-  rectStroke(MARGIN, y - blockH, leftBoxW, blockH, [0.89, 0.86, 0.83], 0.6);
+  // Left card: Discount Summary + GST Rate-Slab Breakup
+  roundFill(MARGIN, y - blockH, leftBoxW, blockH, 9, [0.98, 0.974, 0.968]);
+  roundStroke(MARGIN, y - blockH, leftBoxW, blockH, 9, [0.9, 0.88, 0.85], 0.65);
 
-  text("DISCOUNT SUMMARY", MARGIN + 11, y - 14, { font: "F2", size: 7.4, color: [0.82, 0.2, 0.18] });
+  let ly = y - 14;
+  text("DISCOUNT SUMMARY", MARGIN + 11, ly, { font: "F2", size: 7.2, color: [0.86, 0.22, 0.2] });
+  ly -= 12.5;
   if (discountTotal > 0) {
-    text(`Original Amount: ${fmtRs(subtotal)}`, MARGIN + 11, y - 27, { font: "F1", size: 7.8, color: [0.28, 0.25, 0.22] });
+    text(`Original Amount: ${fmtRs(subtotal)}`, MARGIN + 11, ly, { font: "F1", size: 7.6, color: [0.28, 0.25, 0.22] });
+    ly -= 10.5;
     const discParts = [];
     if (disc1 > 0) discParts.push(`Disc 1: ${fmtRs(disc1)}`);
     if (disc2 > 0) discParts.push(`Disc 2: ${fmtRs(disc2)}`);
     if (pointsDisc > 0) discParts.push(`Points: ${fmtRs(pointsDisc)}`);
     if (discParts.length) {
-      text(truncateText(discParts.join("  |  "), 46), MARGIN + 11, y - 38, { font: "F1", size: 7.3, color: [0.42, 0.39, 0.36] });
+      text(truncateText(discParts.join("  |  "), 48), MARGIN + 11, ly, { font: "F1", size: 7.1, color: [0.42, 0.39, 0.36] });
+      ly -= 12;
     }
-    rectFill(MARGIN + 11, y - 59, leftBoxW - 22, 16, 0.9, 0.97, 0.92);
-    text(`YOU SAVED ${fmtRs(discountTotal)} (${discountPercent.toFixed(2)}% OFF)`, MARGIN + 17, y - 54, { font: "F2", size: 7.8, color: [0.09, 0.48, 0.22] });
+    roundFill(MARGIN + 11, ly - 5, leftBoxW - 22, 15, 4, [0.9, 0.97, 0.92]);
+    text(`YOU SAVED ${fmtRs(discountTotal)} (${discountPercent.toFixed(2)}% OFF)`, MARGIN + 16, ly - 0.5, { font: "F2", size: 7.4, color: [0.09, 0.48, 0.22] });
+    ly -= 14;
   } else {
-    text("Discount Applied: Rs. 0.00 (0.00%)", MARGIN + 11, y - 29, { font: "F1", size: 8, color: [0.35, 0.32, 0.29] });
-    text("No bill-level discount recorded.", MARGIN + 11, y - 42, { font: "F1", size: 7.3, color: [0.5, 0.47, 0.44] });
+    text("Discount Applied: Rs. 0.00 (0.00%) - no bill-level discount.", MARGIN + 11, ly, { font: "F1", size: 7.5, color: [0.38, 0.35, 0.32] });
+    ly -= 12;
   }
 
-  line(MARGIN + 11, y - 68, MARGIN + leftBoxW - 11, y - 68, [0.87, 0.84, 0.81], 0.5);
-  text("GST & TAX DETAILS", MARGIN + 11, y - 81, { font: "F2", size: 7.4, color: [0.14, 0.12, 0.11] });
-  text(
-    storeGstin ? `Store GSTIN: ${storeGstin}` : "Store GSTIN: Not configured yet (Admin -> Settings)",
-    MARGIN + 11,
-    y - 93,
-    { font: "F1", size: 7.5, color: [0.28, 0.25, 0.22] },
-  );
-  text(
-    isOffline
-      ? "GST included in price; detailed tax breakup unavailable"
-      : "Tax details as recorded on the website invoice.",
-    MARGIN + 11,
-    y - 104,
-    { font: "F1", size: 7.1, color: [0.36, 0.33, 0.3] },
-  );
-  text(
-    isOffline
-      ? "Original Sigma totals & rounding preserved verbatim."
-      : "Exact order totals preserved verbatim.",
-    MARGIN + 11,
-    y - 115,
-    { font: "F1", size: 6.9, color: [0.5, 0.47, 0.44] },
-  );
-  text(
-    isOffline
-      ? "Customer code / address: outside approved 26-col scope."
-      : "",
-    MARGIN + 11,
-    y - 124,
-    { font: "F1", size: 6.9, color: [0.5, 0.47, 0.44] },
-  );
+  line(MARGIN + 11, ly, MARGIN + leftBoxW - 11, ly, [0.87, 0.84, 0.81], 0.5);
+  ly -= 12;
+  text("GST & TAX DETAILS", MARGIN + 11, ly, { font: "F2", size: 7.2, color: [0.1, 0.09, 0.08] });
+  if (storeGstin) textRight(`GSTIN: ${storeGstin}`, MARGIN + leftBoxW - 11, ly, { font: "F2", size: 6.8, color: [0.32, 0.29, 0.26] });
+  ly -= 12;
 
-  // Right box: Totals summary
-  rectStroke(sumBoxX, y - blockH, rightBoxW, blockH, [0.84, 0.81, 0.78], 0.7);
+  if (gst) {
+    // Crisp rate-slab table header
+    const gx = {
+      rate: MARGIN + 12,
+      taxableR: MARGIN + 118,
+      cgstR: MARGIN + 168,
+      sgstR: MARGIN + 218,
+      totalR: MARGIN + leftBoxW - 12,
+    };
+    rectFill(MARGIN + 10, ly - 4, leftBoxW - 20, 12.5, 0.91, 0.89, 0.86);
+    text("RATE", gx.rate, ly - 0.5, { font: "F2", size: 6.5, color: [0.25, 0.22, 0.2] });
+    textRight("TAXABLE", gx.taxableR, ly - 0.5, { font: "F2", size: 6.5, color: [0.25, 0.22, 0.2] });
+    textRight("CGST", gx.cgstR, ly - 0.5, { font: "F2", size: 6.5, color: [0.25, 0.22, 0.2] });
+    textRight("SGST", gx.sgstR, ly - 0.5, { font: "F2", size: 6.5, color: [0.25, 0.22, 0.2] });
+    textRight("TOTAL GST", gx.totalR, ly - 0.5, { font: "F2", size: 6.5, color: [0.25, 0.22, 0.2] });
+    ly -= 13;
+
+    for (const s of gstSlabs) {
+      text(`GST ${fmtPct(s.gstPercent)}`, gx.rate, ly, { font: "F2", size: 6.9, color: [0.15, 0.14, 0.12] });
+      textRight(fmtRs(s.taxableValue), gx.taxableR, ly, { font: "F1", size: 6.9, color: [0.25, 0.22, 0.2] });
+      textRight(fmtRs(s.cgstAmount), gx.cgstR, ly, { font: "F1", size: 6.9, color: [0.25, 0.22, 0.2] });
+      textRight(fmtRs(s.sgstAmount), gx.sgstR, ly, { font: "F1", size: 6.9, color: [0.25, 0.22, 0.2] });
+      textRight(fmtRs(s.gstAmount), gx.totalR, ly, { font: "F2", size: 6.9, color: [0.1, 0.09, 0.08] });
+      ly -= 12;
+    }
+
+    line(MARGIN + 10, ly + 6, MARGIN + leftBoxW - 10, ly + 6, [0.82, 0.79, 0.76], 0.5);
+    ly -= 2;
+    text("Sigma Total", gx.rate, ly, { font: "F2", size: 7, color: [0.1, 0.09, 0.08] });
+    textRight(fmtRs(gst.taxableValue), gx.taxableR, ly, { font: "F2", size: 7, color: [0.1, 0.09, 0.08] });
+    textRight(fmtRs(gst.cgstAmount), gx.cgstR, ly, { font: "F2", size: 7, color: [0.1, 0.09, 0.08] });
+    textRight(fmtRs(gst.sgstAmount), gx.sgstR, ly, { font: "F2", size: 7, color: [0.1, 0.09, 0.08] });
+    textRight(fmtRs(gst.gstAmount), gx.totalR, ly, { font: "F2", size: 7, color: [0.09, 0.48, 0.22] });
+    if (gst.returnGstAmount !== 0) {
+      ly -= 11;
+      text(`Return GST adjustment: ${fmtRs(gst.returnGstAmount)} (CGST ${fmtRs(gst.returnCgstAmount)}, SGST ${fmtRs(gst.returnSgstAmount)})`, gx.rate, ly, { font: "F1", size: 6.4, color: [0.75, 0.15, 0.15] });
+    }
+  } else {
+    text(
+      storeGstin ? `Store GSTIN: ${storeGstin}` : "Store GSTIN: Not configured (Admin -> Settings)",
+      MARGIN + 11,
+      ly,
+      { font: "F1", size: 7.4, color: [0.3, 0.27, 0.24] },
+    );
+    ly -= 11;
+    text(
+      isOffline ? "GST included in price; detailed tax breakup unavailable" : "Exact order totals preserved verbatim.",
+      MARGIN + 11,
+      ly,
+      { font: "F1", size: 7, color: [0.42, 0.39, 0.36] },
+    );
+  }
+
+  // Right card: Totals Box
+  roundStroke(sumBoxX, y - blockH, rightBoxW, blockH, 9, [0.87, 0.84, 0.81], 0.7);
   let sy = y - 16;
-  const sumRow = (lbl, val, { color = [0.22, 0.2, 0.18], bold = false, size = 8.4 } = {}) => {
-    text(lbl, sumBoxX + 10, sy, { font: bold ? "F2" : "F1", size, color });
-    textRight(val, sumBoxX + rightBoxW - 10, sy, { font: bold ? "F2" : "F1", size, color });
-    sy -= 14.5;
+  const sumRow = (lbl, val, { color = [0.22, 0.2, 0.18], bold = false, size = 8.2 } = {}) => {
+    text(lbl, sumBoxX + 11, sy, { font: bold ? "F2" : "F1", size, color });
+    textRight(val, sumBoxX + rightBoxW - 11, sy, { font: bold ? "F2" : "F1", size, color });
+    sy -= 14;
   };
-  if (discountTotal > 0) sumRow("Original Amount", fmtRs(subtotal), { color: [0.4, 0.37, 0.34], size: 8 });
+  if (gst && gst.taxableValue > 0) sumRow("Taxable Value", fmtRs(gst.taxableValue), { color: [0.38, 0.35, 0.32], size: 7.9 });
+  if (gst) sumRow("CGST + SGST", fmtRs(gst.gstAmount), { color: [0.28, 0.25, 0.22], size: 7.9 });
+  if (discountTotal > 0) sumRow("Original Amount", fmtRs(subtotal), { color: [0.4, 0.37, 0.34], size: 7.9 });
   sumRow("Subtotal", fmtRs(subtotal));
   sumRow(
-    `Discount${discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}`,
+    `Discount${discountPercent > 0 ? ` (${discountPercent.toFixed(1)}%)` : ""}`,
     discountTotal > 0 ? `- ${fmtRs(discountTotal)}` : fmtRs(0),
-    { color: discountTotal > 0 ? [0.09, 0.48, 0.22] : [0.45, 0.42, 0.39] },
+    { color: discountTotal > 0 ? [0.09, 0.48, 0.22] : [0.48, 0.45, 0.42] },
   );
   if (isOffline && otherCharges !== 0) sumRow("Other Charges", fmtRs(otherCharges));
-  if (isOffline && returnsAmt !== 0) sumRow("Exchange / Returns", fmtRs(returnsAmt), { color: [0.75, 0.15, 0.15] });
+  if (isOffline && returnsAmt !== 0) sumRow("Returns", fmtRs(returnsAmt), { color: [0.75, 0.15, 0.15] });
   if (!isOffline) sumRow("Shipping", shippingFee > 0 ? fmtRs(shippingFee) : "Free");
-  if (isOffline && roundedOff !== 0) sumRow("Rounded Off", fmtRs(roundedOff), { color: [0.42, 0.39, 0.36] });
+  if (isOffline && roundedOff !== 0) sumRow("Rounded off", fmtRs(roundedOff), { color: [0.42, 0.39, 0.36] });
 
-  // Highlighted Grand Total bar
-  const barY = y - blockH + 16;
-  rectFill(sumBoxX, barY, rightBoxW, 28, 0.08, 0.07, 0.06);
-  rectFill(sumBoxX, barY + 26, rightBoxW, 2, 1.0, 0.4, 0.08);
-  text("GRAND TOTAL", sumBoxX + 10, barY + 9.5, { font: "F2", size: 9, color: [1, 1, 1] });
-  textRight(fmtRs(grandTotal), sumBoxX + rightBoxW - 10, barY + 9.5, { font: "F2", size: 10.8, color: [1, 1, 1] });
+  const barY = y - blockH + (isOffline && roundingDelta !== 0 ? 16 : 6);
+  roundFill(sumBoxX + 1, barY, rightBoxW - 2, 28, 7, [0.075, 0.068, 0.06]);
+  rectFill(sumBoxX + 4, barY + 26, rightBoxW - 8, 2.2, 1.0, 0.4, 0.08);
+  text("GRAND TOTAL", sumBoxX + 11, barY + 9.5, { font: "F2", size: 8.6, color: [1, 1, 1] });
+  textRight(fmtRs(grandTotal), sumBoxX + rightBoxW - 11, barY + 9.5, { font: "F2", size: 10.6, color: [1, 1, 1] });
   if (isOffline && roundingDelta !== 0) {
-    textRight(`Invoice: ${fmtRs(invoiceAmt)} (delta ${fmtRs(roundingDelta)})`, sumBoxX + rightBoxW - 10, y - blockH + 5, {
+    textRight(`Invoice: ${fmtRs(invoiceAmt)} (delta ${fmtRs(roundingDelta)})`, sumBoxX + rightBoxW - 11, y - blockH + 5, {
       font: "F1",
-      size: 6.8,
-      color: [0.45, 0.42, 0.39],
+      size: 6.5,
+      color: [0.46, 0.43, 0.4],
     });
   }
 
   // === FOOTER ===
-  const fy = MARGIN + 18;
-  line(MARGIN, fy + 12, PAGE_W - MARGIN, fy + 12, [0.85, 0.82, 0.79], 0.6);
-  text(`Thank you for shopping at ${storeName}!`, MARGIN, fy, { font: "F2", size: 8, color: [0.82, 0.2, 0.18] });
+  const fy = MARGIN + 16;
+  line(MARGIN, fy + 11, PAGE_W - MARGIN, fy + 11, [0.88, 0.85, 0.82], 0.6);
+  text(`Thank you for shopping at ${storeName}!`, MARGIN, fy, { font: "F2", size: 7.8, color: [0.86, 0.22, 0.2] });
   textRight(
-    `Original historical bill values preserved verbatim  |  Source: ${isOffline ? "AD_STYLES2026 (Read-Only)" : "AD STYLE Website"}`,
+    `Original Sigma values preserved verbatim  |  Source: ${isOffline ? "AD_STYLES2026 (Read-Only)" : "AD STYLE Website"}`,
     PAGE_W - MARGIN,
     fy,
-    { font: "F1", size: 6.8, color: [0.48, 0.45, 0.42] },
+    { font: "F1", size: 6.6, color: [0.48, 0.45, 0.42] },
   );
 
   pushPage();
 
-  // Assemble valid PDF 1.4 with exact byte offsets
+  // Assemble valid PDF 1.4 with exact xref offsets
   const objects = [];
   const addObj = (body) => {
     objects.push(body);

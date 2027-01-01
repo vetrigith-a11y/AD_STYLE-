@@ -219,6 +219,8 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
                       <p className="truncate font-medium text-ink" title={item.name}>{item.name}</p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-3">
                         <span className="font-mono">{item.sku || item.productId || "—"}</span>
+                        {(item.hsnCode || item.tax?.hsnCode) && <span>· HSN {item.hsnCode || item.tax.hsnCode}</span>}
+                        {item.tax?.gstPercent > 0 && <span className="text-ok">· GST {Number.isInteger(item.tax.gstPercent) ? `${item.tax.gstPercent}%` : `${item.tax.gstPercent.toFixed(1)}%`}</span>}
                         {compact && (sizeVal !== "—" || colourVal !== "—") && (
                           <span>· {sizeVal !== "—" ? `Size ${sizeVal}` : ""}{sizeVal !== "—" && colourVal !== "—" ? " · " : ""}{colourVal !== "—" ? colourVal : ""}</span>
                         )}
@@ -280,10 +282,35 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
           </p>
         )}
         {isOffline && (
-          <p className="border-t border-white/[0.06] pt-2 text-[10px] text-ink-3">
-            {storeSettings?.gstin ? `Store GSTIN: ${storeSettings.gstin} · ` : ""}
-            GST included in price; detailed tax breakup unavailable
-          </p>
+          bill.gst?.available ? (
+            <div className="space-y-1 border-t border-white/[0.06] pt-2 text-[11px]">
+              <div className="flex items-center justify-between text-ink-3">
+                <span>Taxable Value{storeSettings?.gstin ? ` · GSTIN ${storeSettings.gstin}` : ""}</span>
+                <span className="tabular-nums text-ink-2">{moneyExact(bill.gst.taxableValue)}</span>
+              </div>
+              <div className="flex items-center justify-between text-ink-3">
+                <span>CGST + SGST</span>
+                <span className="tabular-nums text-ink-2">{moneyExact(bill.gst.cgstAmount)} + {moneyExact(bill.gst.sgstAmount)}</span>
+              </div>
+              <div className="flex items-center justify-between font-medium text-ok">
+                <span>Total GST ({bill.gst.taxType})</span>
+                <span className="tabular-nums">{moneyExact(bill.gst.gstAmount)}</span>
+              </div>
+              {Array.isArray(bill.gst.slabs) && bill.gst.slabs.length > 0 && (
+                <p className="text-[10px] text-ink-3">
+                  Slabs: {bill.gst.slabs.map((s) => `${Number.isInteger(s.gstPercent) ? `${s.gstPercent}%` : `${s.gstPercent.toFixed(1)}%`} (${moneyExact(s.gstAmount)})`).join(" · ")}
+                </p>
+              )}
+              {bill.gst.returnGstAmount !== 0 && (
+                <p className="text-[10px] text-[#ff8b8b]">Return GST: {moneyExact(bill.gst.returnGstAmount)}</p>
+              )}
+            </div>
+          ) : (
+            <p className="border-t border-white/[0.06] pt-2 text-[10px] text-ink-3">
+              {storeSettings?.gstin ? `Store GSTIN: ${storeSettings.gstin} · ` : ""}
+              GST included in price; detailed tax breakup unavailable
+            </p>
+          )
         )}
       </div>
 
