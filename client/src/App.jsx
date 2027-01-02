@@ -27,6 +27,7 @@ const Reports = lazy(() => import("./pages/Reports.jsx"));
 const Settings = lazy(() => import("./pages/Settings.jsx"));
 const SigmaProducts = lazy(() => import("./pages/SigmaProducts.jsx"));
 const ProductIntelligence = lazy(() => import("./pages/ProductIntelligence.jsx"));
+const ProfitReportPrint = lazy(() => import("./pages/ProfitReportPrint.jsx"));
 const WebsiteProducts = lazy(() => import("./pages/WebsiteProducts.jsx"));
 const NotFound = lazy(() => import("./pages/NotFound.jsx"));
 
@@ -70,6 +71,7 @@ export default function App() {
       <Route path="/login" element={status === "loading" ? <FullScreenLoader /> : status === "signed-in" ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/orders/:id/invoice" element={page(Invoice)} />
       <Route path="/orders/offline/:billNo/invoice" element={page(OfflineInvoice)} />
+      <Route path="/product-intelligence/report/print" element={page(ProfitReportPrint, "reports:read")} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={page(Dashboard)} />
         <Route path="products" element={page(Products)} />
