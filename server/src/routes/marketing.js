@@ -8,6 +8,9 @@ import Order from "../models/Order.js";
 import { couponState } from "../services/coupons.js";
 import { commerceSqlEnabled } from "../services/commerceSql.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import {
+  createBanner, deleteBanner, isWebDbUnavailable, listBanners, reorderBanners, setBannerActive, updateBanner,
+} from "../services/webDb.js";
 import { asyncHandler, badRequest, conflict, escapeRegex, HttpError, notFound, pagination, pageResult } from "../utils/http.js";
 import { requireCommerceSql } from "../middleware/requireCommerceSql.js";
 
@@ -116,9 +119,19 @@ coupons.delete("/:id", can("marketing:write"), asyncHandler(async (req, res) => 
   res.json({ ok: true });
 }));
 
-/* ================= Banners ================= */
+/* ================= Banners (SQL dbo.StoreBanners on AD_STYLE_WEBSITE) ================= */
 export const banners = Router();
-banners.use((_req, _res, next) => next(new HttpError(503, "MongoDB banner storage is disabled; the SQL banner repository is not available.")));
+
+const bannerDbGuard = (handler) => asyncHandler(async (req, res, next) => {
+  try {
+    await handler(req, res, next);
+  } catch (error) {
+    if (isWebDbUnavailable(error)) {
+      return next(new HttpError(503, "The website database (AD_STYLE_WEBSITE) is temporarily unavailable. Try again shortly."));
+    }
+    throw error;
+  }
+});
 
 const bannerBody = z.object({
   title: z.string().trim().min(2, "Enter a banner title.").max(120),
@@ -129,38 +142,33 @@ const bannerBody = z.object({
   active: z.boolean().default(false),
 }).refine((body) => !body.buttonText || body.link, { path: ["link"], message: "A button needs a destination link." });
 
-banners.get("/", asyncHandler(async (_req, res) => {
-  res.json({ banners: await Banner.find().sort({ sortOrder: 1, createdAt: 1 }).lean() });
+banners.get("/", bannerDbGuard(async (_req, res) => {
+  res.json({ banners: await listBanners() });
 }));
 
-banners.post("/", can("marketing:write"), validate(bannerBody), asyncHandler(async (req, res) => {
-  const last = await Banner.findOne().sort({ sortOrder: -1 }).lean();
-  const banner = await Banner.create({ ...req.body, sortOrder: (last?.sortOrder ?? -1) + 1 });
+banners.post("/", can("marketing:write"), validate(bannerBody), bannerDbGuard(async (req, res) => {
+  const banner = await createBanner(req.body);
   res.status(201).json({ banner });
 }));
 
-banners.put("/order", can("marketing:write"), validate(z.object({ ids: z.array(z.string().refine(mongoose.isValidObjectId)).min(1) })), asyncHandler(async (req, res) => {
-  const count = await Banner.countDocuments();
-  if (count !== req.body.ids.length || new Set(req.body.ids).size !== count) throw badRequest("Send every banner exactly once.");
-  await Banner.bulkWrite(req.body.ids.map((id, index) => ({ updateOne: { filter: { _id: id }, update: { $set: { sortOrder: index } } } })));
-  res.json({ banners: await Banner.find().sort({ sortOrder: 1 }).lean() });
+banners.put("/order", can("marketing:write"), validate(z.object({ ids: z.array(z.string().regex(/^\d+$/)).min(1) })), bannerDbGuard(async (req, res) => {
+  res.json({ banners: await reorderBanners(req.body.ids) });
 }));
 
-banners.put("/:id", can("marketing:write"), validate(bannerBody), asyncHandler(async (req, res) => {
-  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: req.body }, { returnDocument: "after", runValidators: true }).lean();
+banners.put("/:id", can("marketing:write"), validate(bannerBody), bannerDbGuard(async (req, res) => {
+  const banner = await updateBanner(req.params.id, req.body);
   if (!banner) throw notFound("Banner");
   res.json({ banner });
 }));
 
-banners.patch("/:id/active", can("marketing:write"), validate(z.object({ active: z.boolean() })), asyncHandler(async (req, res) => {
-  const banner = await Banner.findByIdAndUpdate(req.params.id, { $set: { active: req.body.active } }, { returnDocument: "after" }).lean();
+banners.patch("/:id/active", can("marketing:write"), validate(z.object({ active: z.boolean() })), bannerDbGuard(async (req, res) => {
+  const banner = await setBannerActive(req.params.id, req.body.active);
   if (!banner) throw notFound("Banner");
   res.json({ banner });
 }));
 
-banners.delete("/:id", can("marketing:write"), asyncHandler(async (req, res) => {
-  const banner = await Banner.findByIdAndDelete(req.params.id);
-  if (!banner) throw notFound("Banner");
+banners.delete("/:id", can("marketing:write"), bannerDbGuard(async (req, res) => {
+  if (!(await deleteBanner(req.params.id))) throw notFound("Banner");
   res.json({ ok: true });
 }));
 

@@ -6,6 +6,7 @@ import { asyncHandler, HttpError } from "../utils/http.js";
 import publicWebsiteRouter from "./publicWebsite.js";
 import customerStorefrontRouter from "./customerStorefront.js";
 import { customerCommerceSql } from "../services/customerCommerceSql.js";
+import { isWebDbUnavailable, listBanners } from "../services/webDb.js";
 import { requireCustomerCommerceSql } from "../middleware/requireCommerceSql.js";
 
 /*
@@ -40,7 +41,12 @@ router.get("/store", asyncHandler(async (_req, res) => {
 }));
 
 router.get("/banners", asyncHandler(async (_req, res) => {
-  throw new HttpError(503, "SQL banner reads are not implemented yet.");
+  try {
+    res.json({ banners: await listBanners({ activeOnly: true }) });
+  } catch (error) {
+    if (isWebDbUnavailable(error)) throw new HttpError(503, "Banners are temporarily unavailable.");
+    throw error;
+  }
 }));
 
 router.get("/categories", asyncHandler(async (_req, res) => {
