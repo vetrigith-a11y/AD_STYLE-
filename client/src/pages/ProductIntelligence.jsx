@@ -2,6 +2,8 @@ import {
   AlertTriangle, Boxes, IndianRupee, Layers, Package, Percent, Search, TrendingDown, TrendingUp,
 } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import ProfitReportsPanel from "../components/ProfitReportsPanel.jsx";
 import { Modal } from "../components/ui/overlays.jsx";
 import {
   Badge, Button, EmptyState, ErrorState, GlassCard, PageHeader, Pagination, Select, Skeleton, Table, Td, Th, Tr,
@@ -222,6 +224,11 @@ function ProductDetailModal({ productId, onClose }) {
 }
 
 export default function ProductIntelligence() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "reports" ? "reports" : "products";
+  const initialPeriod = searchParams.get("period") || "monthly";
+  const setTab = (tab) => setSearchParams(tab === "reports" ? { tab: "reports" } : {});
+
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search, 250);
   const [category, setCategory] = useState("");
@@ -254,9 +261,39 @@ export default function ProductIntelligence() {
     <div className="space-y-5">
       <PageHeader
         title="Product Intelligence"
-        subtitle="Read-only Sigma purchase cost, sales rate, profit & stock valuation (owner/manager only)"
+        subtitle="Read-only Sigma purchase cost, sales rate, profit & Weekly / Monthly / Yearly closing reports (owner/manager only)"
+        actions={(
+          <div className="inline-flex rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/10" role="tablist" aria-label="Product Intelligence view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "products"}
+              onClick={() => setTab("products")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "products" ? "bg-accent text-white shadow" : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              Products ({summary ? num(summary.totalProducts) : "—"})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "reports"}
+              onClick={() => setTab("reports")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "reports" ? "bg-gradient-to-r from-[#dc3530] to-[#ff6514] text-white shadow" : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              Weekly / Monthly / Yearly Reports
+            </button>
+          </div>
+        )}
       />
 
+      {activeTab === "reports" ? (
+        <ProfitReportsPanel initialPeriod={initialPeriod} />
+      ) : (
+        <>
       {error && <GlassCard><ErrorState error={error} onRetry={reload} /></GlassCard>}
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -438,6 +475,8 @@ export default function ProductIntelligence() {
       </GlassCard>
 
       <ProductDetailModal productId={activeId} onClose={() => setActiveId("")} />
+        </>
+      )}
     </div>
   );
 }
