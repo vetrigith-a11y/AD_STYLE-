@@ -377,3 +377,55 @@ test("security: reports:read excludes staff and sigmaProfitAnalytics.js never se
     assert.ok(!/\bOtherInfo4\b/i.test(q), `Found OtherInfo4 in SQL: ${q.slice(0, 120)}`);
   }
 });
+
+test("Weekly, Monthly, and Yearly profit closing reports compute exact period boundaries and separate Opening Stock", async () => {
+  const { resolveProfitPeriodRange, computeProfitPeriodReport } = await import("../server/src/services/sigmaProfitAnalytics.js");
+
+  const wk = resolveProfitPeriodRange({ period: "weekly", anchor: "2027-01-02" }); // Saturday -> Mon 2026-12-28..Sun 2027-01-03
+  assert.equal(wk.from, "2026-12-28");
+  assert.equal(wk.to, "2027-01-03");
+  assert.equal(wk.toExclusive, "2027-01-04");
+  assert.equal(wk.granularity, "day");
+
+  const mo = resolveProfitPeriodRange({ period: "monthly", year: 2026, month: 12 });
+  assert.equal(mo.from, "2026-12-01");
+  assert.equal(mo.to, "2026-12-31");
+  assert.equal(mo.toExclusive, "2027-01-01");
+
+  const yr = resolveProfitPeriodRange({ period: "yearly", year: 2026 });
+  assert.equal(yr.from, "2026-01-01");
+  assert.equal(yr.to, "2026-12-31");
+  assert.equal(yr.toExclusive, "2027-01-01");
+  assert.equal(yr.granularity, "month");
+
+  const productMetaMap = new Map([
+    ["P-1", { id: "P-1", name: "Verified Shoe", category: "FOOTWEAR", costSource: "purchase_verified", gstInPct: 5 }],
+    ["P-2", { id: "P-2", name: "Opening Shoe", category: "FOOTWEAR", costSource: "opening_stock_estimate", gstInPct: 5 }],
+  ]);
+
+  const report = computeProfitPeriodReport({
+    range: mo,
+    financeRows: [
+      { billNo: "B1", date: "2026-12-05", netAmount: 1050, discount1: 105, discount2: 0, pointsDiscount: 0, gst: 50, cgst: 25, sgst: 25, igst: 0, returnNetAmount: 0, netInvoiceAmount: 945, invoiceAmount: 945, cash: 500, gpay: 445, card: 0 },
+      { billNo: "B2", date: "2026-12-10", netAmount: 525, discount1: 0, discount2: 0, pointsDiscount: 0, gst: 25, cgst: 12.5, sgst: 12.5, igst: 0, returnNetAmount: -525, netInvoiceAmount: 0, invoiceAmount: 0, cash: 0, gpay: 0, card: 0 },
+    ],
+    somRows: [
+      { billNo: "B1", type: "Bill", productId: "P-1", outputQty: 1, beforeGst: 1000, gstPercent: 5, costRate: 525, discount1: 0, discount2: 0, sigmaProfit: 525 },
+      { billNo: "B2", type: "Bill", productId: "P-2", outputQty: 1, beforeGst: 500, gstPercent: 5, costRate: 450, discount1: 0, discount2: 0, sigmaProfit: 75 },
+      { billNo: "B2", type: "Return", productId: "P-2", inputQty: 1, beforeGst: -500, gstPercent: 5, costRate: 450, discount1: 0, discount2: 0, sigmaProfit: -75 },
+    ],
+    productMetaMap,
+  });
+
+  assert.equal(report.summary.bills, 2);
+  assert.equal(report.summary.netInvoicedIncGst, 945);
+  assert.equal(report.summary.billDiscounts, 105);
+  assert.equal(report.summary.returnsIncGst, -525);
+  // Only P-1 is verified: rev ex-GST = 1000 - (105 / 1.05 = 100) = 900; cost ex-GST = 525 / 1.05 = 500; profit = 400
+  assert.equal(report.summary.verifiedProfitExGst, 400);
+  assert.equal(report.summary.verifiedMarginPct, 44.44);
+  assert.equal(report.summary.openingLines, 2);
+  assert.equal(report.payments.cash, 500);
+  assert.equal(report.payments.upiTotal, 445);
+  assert.equal(report.categories[0].category, "FOOTWEAR");
+});
