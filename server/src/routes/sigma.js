@@ -483,6 +483,17 @@ router.get("/product-intelligence", can("reports:read"), validate(productIntelQu
   res.json(await profitAnalytics.listProductIntelligence(req.q));
 }));
 
+const profitReportQuery = z.object({
+  period: z.enum(["weekly", "monthly", "yearly"]).default("monthly"),
+  anchor: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().default(""),
+  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  month: z.coerce.number().int().min(1).max(12).optional(),
+}).passthrough();
+
+router.get("/profit-report", can("reports:read"), validate(profitReportQuery, "query"), sigmaRoute(async (req, res) => {
+  res.json(await profitAnalytics.getProfitPeriodReport(req.q));
+}));
+
 router.get("/product-intelligence/:id", can("reports:read"), sigmaRoute(async (req, res) => {
   const detail = await profitAnalytics.getProductIntelligenceDetail(req.params.id);
   if (!detail) throw notFound("Product");
