@@ -38,8 +38,13 @@ export default function OfflineInvoice() {
   const disc1 = Number(bill.discounts?.discount1 || 0);
   const disc2 = Number(bill.discounts?.discount2 || 0);
   const pointsDisc = Number(bill.discounts?.pointsDiscount || 0);
+  const lineDiscTotal = Number(bill.discounts?.lineLevelIncGst || 0);
+  const billDiscTotal = Number(bill.discounts?.billLevelTotal ?? (disc1 + disc2 + pointsDisc));
   const discountTotal = Number(bill.discounts?.total || 0);
-  const discountPercent = Number(bill.discountPercent || (subtotal > 0 && discountTotal > 0 ? Math.round((discountTotal / subtotal) * 10000) / 100 : 0));
+  const originalAmount = lineDiscTotal > 0
+    ? Number(bill.discounts?.originalMrpSubtotal || (subtotal + lineDiscTotal))
+    : subtotal;
+  const discountPercent = Number(bill.discountPercent || (originalAmount > 0 && discountTotal > 0 ? Math.round((discountTotal / originalAmount) * 10000) / 100 : 0));
   const customer = bill.customer || {};
   const customerName = cleanCustomerName(customer.name || bill.customerLabel, "Walk-in Customer");
   const customerType = customer.customerType || (customer.linked ? "Shop Customer" : "Walk-in Customer");
@@ -185,7 +190,18 @@ export default function OfflineInvoice() {
                       ) : "—"}
                     </td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{num(item.quantity)}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{moneyExact(item.unitPrice)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {item.type !== "return" && item.discount && Number(item.mrp || 0) > Number(item.unitPrice || 0) + 0.01 && (
+                        <p className="text-[10px] text-[#8a837a] line-through">{moneyExact(item.mrp)}</p>
+                      )}
+                      <p>{moneyExact(item.unitPrice)}</p>
+                      {item.type !== "return" && item.discount && Math.abs(item.discount.amountIncGst || 0) > 0 && (
+                        <p className="text-[10px] font-semibold text-emerald-700">
+                          {Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0) > 0 ? `${fmtPct(Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0))} OFF ` : ""}
+                          −{moneyExact(Math.abs(item.discount.amountIncGst))}
+                        </p>
+                      )}
+                    </td>
                     <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${item.type === "return" ? "text-red-700" : "text-[#141210]"}`}>
                       {moneyExact(item.lineTotal)}
                     </td>
@@ -202,12 +218,13 @@ export default function OfflineInvoice() {
                 <p className="text-[10px] font-bold tracking-widest text-[#e33b35] uppercase">Discount Summary</p>
                 {discountTotal > 0 ? (
                   <div className="mt-1.5 space-y-1">
-                    <p className="text-[#4a443e]">Original Amount (before discount): <strong className="tabular-nums">{moneyExact(subtotal)}</strong></p>
-                    {(disc1 > 0 || disc2 > 0 || pointsDisc > 0) && (
+                    <p className="text-[#4a443e]">Original Amount (before discount): <strong className="tabular-nums">{moneyExact(originalAmount)}</strong></p>
+                    {(lineDiscTotal > 0 || billDiscTotal > 0) && (
                       <p className="text-[11px] text-[#6d665d]">
                         {[
-                          disc1 > 0 ? `Disc 1: ${moneyExact(disc1)}` : "",
-                          disc2 > 0 ? `Disc 2: ${moneyExact(disc2)}` : "",
+                          lineDiscTotal > 0 ? `Item Discounts: ${moneyExact(lineDiscTotal)}` : "",
+                          disc1 > 0 ? `Bill Disc 1: ${moneyExact(disc1)}` : "",
+                          disc2 > 0 ? `Bill Disc 2: ${moneyExact(disc2)}` : "",
                           pointsDisc > 0 ? `Points: ${moneyExact(pointsDisc)}` : "",
                         ].filter(Boolean).join(" · ")}
                       </p>
@@ -217,7 +234,7 @@ export default function OfflineInvoice() {
                     </p>
                   </div>
                 ) : (
-                  <p className="mt-1 text-[#5b554e]">Discount Applied: <strong>₹0.00 (0.00%)</strong> — no bill-level discount recorded.</p>
+                  <p className="mt-1 text-[#5b554e]">Discount Applied: <strong>₹0.00 (0.00%)</strong> — no discount recorded.</p>
                 )}
               </div>
               <div className="border-t border-[#e5dfd8] pt-2.5">
@@ -293,13 +310,21 @@ export default function OfflineInvoice() {
                   </div>
                 )}
                 {discountTotal > 0 && (
-                  <div className="flex justify-between text-xs text-[#7a736b]"><dt>Original Amount</dt><dd className="tabular-nums">{moneyExact(subtotal)}</dd></div>
+                  <div className="flex justify-between text-xs text-[#7a736b]"><dt>Original Amount</dt><dd className="tabular-nums">{moneyExact(originalAmount)}</dd></div>
                 )}
                 <div className="flex justify-between"><dt className="text-[#5b554e]">Subtotal</dt><dd className="tabular-nums">{moneyExact(subtotal)}</dd></div>
-                <div className={`flex justify-between ${discountTotal > 0 ? "font-medium text-emerald-700" : "text-[#7a736b]"}`}>
-                  <dt>Discount{discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}</dt>
-                  <dd className="tabular-nums">{discountTotal > 0 ? `− ${moneyExact(discountTotal)}` : "₹0.00"}</dd>
-                </div>
+                {lineDiscTotal > 0 && (
+                  <div className="flex justify-between text-xs font-medium text-emerald-700">
+                    <dt>Item Discounts</dt>
+                    <dd className="tabular-nums">− {moneyExact(lineDiscTotal)}</dd>
+                  </div>
+                )}
+                {(!lineDiscTotal || billDiscTotal > 0) && (
+                  <div className={`flex justify-between ${billDiscTotal > 0 ? "font-medium text-emerald-700" : "text-[#7a736b]"}`}>
+                    <dt>{lineDiscTotal > 0 ? "Bill Discount" : "Discount"}{!lineDiscTotal && discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}</dt>
+                    <dd className="tabular-nums">{billDiscTotal > 0 ? `− ${moneyExact(billDiscTotal)}` : "₹0.00"}</dd>
+                  </div>
+                )}
                 {Number(bill.otherCharges || 0) !== 0 && (
                   <div className="flex justify-between text-xs text-[#5b554e]"><dt>Other Charges</dt><dd className="tabular-nums">{moneyExact(bill.otherCharges)}</dd></div>
                 )}
