@@ -748,4 +748,134 @@ export async function ensureCheckoutLocks(resources, { envSource = process.env, 
   }
 }
 
+/* ---------------- store banners (dbo.StoreBanners) ---------------- */
+
+const BANNER_COLUMNS = `BannerId, Title, Description, Image, ButtonText, Link, SortOrder, IsActive, CreatedAt, UpdatedAt`;
+
+const mapBannerRow = (r) => ({
+  _id: String(r.BannerId),
+  id: r.BannerId,
+  title: r.Title || "",
+  description: r.Description || "",
+  image: r.Image || "",
+  buttonText: r.ButtonText || "",
+  link: r.Link || "",
+  sortOrder: Number(r.SortOrder || 0),
+  active: Boolean(r.IsActive),
+  createdAt: r.CreatedAt,
+  updatedAt: r.UpdatedAt,
+});
+
+const parseBannerId = (raw) => {
+  const s = String(raw ?? "").trim();
+  if (!/^\d+$/.test(s)) return null;
+  const id = Number(s);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+/** List homepage hero banners from dbo.StoreBanners in display order. */
+export async function listBanners({ activeOnly = false, getPool = getWebPool, queryFn = q } = {}) {
+  const pool = await getPool();
+  const where = activeOnly ? "WHERE IsActive = 1" : "";
+  const rows = await queryFn(pool, `SELECT ${BANNER_COLUMNS} FROM dbo.StoreBanners ${where} ORDER BY SortOrder ASC, CreatedAt ASC, BannerId ASC`);
+  return rows.map(mapBannerRow);
+}
+
+/** Insert a new banner at the end of the display order. */
+export async function createBanner(input, { getPool = getWebPool, queryFn = q } = {}) {
+  const pool = await getPool();
+  const [maxRow] = await queryFn(pool, `SELECT ISNULL(MAX(SortOrder), -1) AS maxOrder FROM dbo.StoreBanners`);
+  const nextOrder = Number(maxRow?.maxOrder ?? -1) + 1;
+  const rows = await queryFn(pool, `
+    INSERT dbo.StoreBanners (Title, Description, Image, ButtonText, Link, SortOrder, IsActive, CreatedAt, UpdatedAt)
+    OUTPUT INSERTED.${BANNER_COLUMNS.split(", ").join(", INSERTED.")}
+    VALUES (@title, @description, @image, @buttonText, @link, @sortOrder, @isActive, SYSUTCDATETIME(), SYSUTCDATETIME())`, {
+    title: [sql.NVarChar(120), S(input.title, 120)],
+    description: [sql.NVarChar(400), S(input.description, 400)],
+    image: [sql.NVarChar(500), S(input.image, 500)],
+    buttonText: [sql.NVarChar(40), S(input.buttonText, 40)],
+    link: [sql.NVarChar(500), S(input.link, 500)],
+    sortOrder: [sql.Int, nextOrder],
+    isActive: [sql.Bit, input.active ? 1 : 0],
+  });
+  return rows[0] ? mapBannerRow(rows[0]) : null;
+}
+
+/** Update an existing banner by integer BannerId. Returns null if not found. */
+export async function updateBanner(rawId, input, { getPool = getWebPool, queryFn = q } = {}) {
+  const id = parseBannerId(rawId);
+  if (!id) return null;
+  const pool = await getPool();
+  const rows = await queryFn(pool, `
+    UPDATE dbo.StoreBanners
+    SET Title = @title,
+        Description = @description,
+        Image = @image,
+        ButtonText = @buttonText,
+        Link = @link,
+        IsActive = @isActive,
+        UpdatedAt = SYSUTCDATETIME()
+    OUTPUT INSERTED.${BANNER_COLUMNS.split(", ").join(", INSERTED.")}
+    WHERE BannerId = @id`, {
+    id: [sql.Int, id],
+    title: [sql.NVarChar(120), S(input.title, 120)],
+    description: [sql.NVarChar(400), S(input.description, 400)],
+    image: [sql.NVarChar(500), S(input.image, 500)],
+    buttonText: [sql.NVarChar(40), S(input.buttonText, 40)],
+    link: [sql.NVarChar(500), S(input.link, 500)],
+    isActive: [sql.Bit, input.active ? 1 : 0],
+  });
+  return rows[0] ? mapBannerRow(rows[0]) : null;
+}
+
+/** Toggle active status on a banner. Returns null if not found. */
+export async function setBannerActive(rawId, active, { getPool = getWebPool, queryFn = q } = {}) {
+  const id = parseBannerId(rawId);
+  if (!id) return null;
+  const pool = await getPool();
+  const rows = await queryFn(pool, `
+    UPDATE dbo.StoreBanners
+    SET IsActive = @isActive,
+        UpdatedAt = SYSUTCDATETIME()
+    OUTPUT INSERTED.${BANNER_COLUMNS.split(", ").join(", INSERTED.")}
+    WHERE BannerId = @id`, {
+    id: [sql.Int, id],
+    isActive: [sql.Bit, active ? 1 : 0],
+  });
+  return rows[0] ? mapBannerRow(rows[0]) : null;
+}
+
+/** Atomically reorder all banners in dbo.StoreBanners. Throws badRequest if ID list mismatches. */
+export async function reorderBanners(rawIds, { runTx = inTransaction, queryFn = q } = {}) {
+  const ids = (Array.isArray(rawIds) ? rawIds : []).map(parseBannerId);
+  if (!ids.length || ids.some((id) => !id) || new Set(ids).size !== ids.length) {
+    throw new HttpError(400, "Send every banner exactly once.");
+  }
+  return runTx(async (tx) => {
+    const [countRow] = await queryFn(tx, `SELECT COUNT(*) AS cnt FROM dbo.StoreBanners WITH (UPDLOCK, HOLDLOCK)`);
+    if (Number(countRow?.cnt || 0) !== ids.length) {
+      throw new HttpError(400, "Send every banner exactly once.");
+    }
+    for (let index = 0; index < ids.length; index += 1) {
+      await queryFn(tx, `UPDATE dbo.StoreBanners SET SortOrder = @sortOrder, UpdatedAt = SYSUTCDATETIME() WHERE BannerId = @id`, {
+        id: [sql.Int, ids[index]],
+        sortOrder: [sql.Int, index],
+      });
+    }
+    const rows = await queryFn(tx, `SELECT ${BANNER_COLUMNS} FROM dbo.StoreBanners ORDER BY SortOrder ASC, CreatedAt ASC, BannerId ASC`);
+    return rows.map(mapBannerRow);
+  });
+}
+
+/** Delete a banner by integer BannerId. Returns true if deleted, false if not found. */
+export async function deleteBanner(rawId, { getPool = getWebPool, queryFn = q } = {}) {
+  const id = parseBannerId(rawId);
+  if (!id) return false;
+  const pool = await getPool();
+  const rows = await queryFn(pool, `DELETE FROM dbo.StoreBanners OUTPUT DELETED.BannerId WHERE BannerId = @id`, {
+    id: [sql.Int, id],
+  });
+  return rows.length > 0;
+}
+
 export { sql };
