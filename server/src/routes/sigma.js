@@ -441,7 +441,7 @@ router.get("/bills/:billNo", sigmaRoute(async (req, res) => {
         : Promise.resolve(null),
     ]);
     if (!bill) return null;
-    const originalAmount = Number(bill.subtotal || 0);
+    const originalAmount = Number(bill.discounts?.originalMrpSubtotal || bill.subtotal || 0);
     const discountTotal = Number(bill.discounts?.total || 0);
     const out = {
       ...bill,
