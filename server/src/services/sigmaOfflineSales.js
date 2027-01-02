@@ -697,6 +697,10 @@ export async function offlineBillDetail(
              CAST(ISNULL(s.Price, 0) AS decimal(19,2)) AS price,
              CAST(ISNULL(s.InclusivePrice, 0) AS decimal(19,2)) AS inclusivePrice,
              CAST(ISNULL(s.MRP, 0) AS decimal(19,2)) AS mrp,
+             CAST(ISNULL(s.DiscountRate1, 0) AS decimal(19,2)) AS discountRate1,
+             CAST(ISNULL(s.DiscountAmount1, 0) AS decimal(19,2)) AS discountAmount1,
+             CAST(ISNULL(s.DiscountRate2, 0) AS decimal(19,2)) AS discountRate2,
+             CAST(ISNULL(s.DiscountAmount2, 0) AS decimal(19,2)) AS discountAmount2,
              CAST(ISNULL(s.NetAmount, 0) AS decimal(19,2)) AS lineNetAmount,
              s.HSNCode AS hsnCode,
              s.InclusiveType AS inclusiveType,
@@ -754,6 +758,23 @@ export async function offlineBillDetail(
     const colour = cleanAttr(batch?.Colour) || cleanAttr(r.ledgerColour);
     const hsnCode = cleanAttr(r.hsnCode);
     const gstPercent = round2(r.gstPercent);
+    const mrpVal = round2(r.mrp);
+    const discRate1 = round2(r.discountRate1);
+    const discRate2 = round2(r.discountRate2);
+    const discAmtExGst = round2(n(r.discountAmount1) + n(r.discountAmount2));
+    const hasExplicitDiscount = discAmtExGst > 0 || discRate1 > 0 || discRate2 > 0;
+    const discAmtIncGst = hasExplicitDiscount
+      ? (mrpVal > unitPrice && qty > 0
+        ? round2(qty * (mrpVal - unitPrice))
+        : round2(discAmtExGst * (1 + gstPercent / 100)))
+      : 0;
+    const discount = hasExplicitDiscount ? {
+      rate1: discRate1,
+      rate2: discRate2,
+      amountExGst: sign * Math.abs(discAmtExGst),
+      amountIncGst: sign * Math.abs(discAmtIncGst),
+      mrpTotal: round2(qty * mrpVal),
+    } : null;
     const hasLineTax = r.beforeGst != null || r.gstPercent != null || r.gstNetAmount != null;
     const tax = hasLineTax ? {
       hsnCode,
@@ -781,9 +802,10 @@ export async function offlineBillDetail(
       size,
       colour,
       quantity: qty,
-      mrp: round2(r.mrp),
+      mrp: mrpVal,
       unitPrice,
       lineTotal: isReturn ? -Math.abs(lineTotal) : lineTotal,
+      ...(discount ? { discount } : {}),
       ...(tax ? { tax } : {}),
     };
   });
@@ -858,7 +880,20 @@ export async function offlineBillDetail(
   const discount1 = round2(h.discount1);
   const discount2 = round2(h.discount2);
   const pointsDiscount = round2(h.pointsDiscount);
-  const totalDiscount = round2(discount1 + discount2 + pointsDiscount);
+  const billLevelDiscount = round2(discount1 + discount2 + pointsDiscount);
+  let lineLevelExGst = 0;
+  let lineLevelIncGst = 0;
+  let maxLineDiscountRate = 0;
+  for (const item of items) {
+    if (item.type === "return" || !item.discount) continue;
+    lineLevelExGst = round2(lineLevelExGst + Math.abs(n(item.discount.amountExGst)));
+    lineLevelIncGst = round2(lineLevelIncGst + Math.abs(n(item.discount.amountIncGst)));
+    const topRate = Math.max(n(item.discount.rate1), n(item.discount.rate2));
+    if (topRate > maxLineDiscountRate) maxLineDiscountRate = topRate;
+  }
+  const totalDiscount = round2(billLevelDiscount + lineLevelIncGst);
+  const grossSubtotal = round2(h.gross);
+  const originalMrpSubtotal = lineLevelIncGst > 0 ? round2(grossSubtotal + lineLevelIncGst) : grossSubtotal;
   const netInvoiced = round2(h.netInvoiced);
   const invoiceAmount = round2(h.invoiceAmount);
   const payments = extractPayments(h);
@@ -877,11 +912,16 @@ export async function offlineBillDetail(
     items,
     itemsCount: items.filter((i) => i.type === "sale").reduce((s, i) => s + i.quantity, 0),
     returnItemsCount: items.filter((i) => i.type === "return").reduce((s, i) => s + i.quantity, 0),
-    subtotal: round2(h.gross),
+    subtotal: grossSubtotal,
     discounts: {
       discount1,
       discount2,
       pointsDiscount,
+      billLevelTotal: billLevelDiscount,
+      lineLevelExGst,
+      lineLevelIncGst,
+      maxLineDiscountRate,
+      originalMrpSubtotal,
       total: totalDiscount,
     },
     otherCharges: round2(h.otherCharges),

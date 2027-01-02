@@ -678,6 +678,8 @@ export function computeCustomerProfit({ financeRows = [], somRows = [], productC
   }
 
   let totalLineDiscounts = 0;
+  let totalLineDiscountsIncGst = 0;
+  let discountedBillsCount = 0;
   let itemsSold = 0;
   let itemsReturned = 0;
   let verifiedCostLines = 0;
@@ -711,6 +713,8 @@ export function computeCustomerProfit({ financeRows = [], somRows = [], productC
     let billMissingLines = 0;
     let billSigmaProfit = 0;
     let billLineDisc = 0;
+    let billLineDiscIncGst = 0;
+    let billMaxDiscRate = 0;
 
     const allLines = [...bucket.salesLines.map((l) => ({ ...l, isReturn: false })), ...bucket.returnLines.map((l) => ({ ...l, isReturn: true }))];
     for (const line of allLines) {
@@ -723,8 +727,24 @@ export function computeCustomerProfit({ financeRows = [], somRows = [], productC
         billItemsSold += qtyAbs;
         itemsSold += qtyAbs;
       }
-      billLineDisc = round2(billLineDisc + n(line.discount1) + n(line.discount2));
-      totalLineDiscounts = round2(totalLineDiscounts + n(line.discount1) + n(line.discount2));
+      const lineDiscEx = n(line.discount1) + n(line.discount2);
+      const dRate1 = n(line.discountRate1);
+      const dRate2 = n(line.discountRate2);
+      const hasLineDisc = lineDiscEx > 0 || dRate1 > 0 || dRate2 > 0;
+      billLineDisc = round2(billLineDisc + lineDiscEx);
+      totalLineDiscounts = round2(totalLineDiscounts + lineDiscEx);
+      if (!line.isReturn && hasLineDisc) {
+        const mrpVal = n(line.mrp);
+        const incPrice = n(line.inclusivePrice);
+        const gstPct = Math.max(0, n(line.gstPercent));
+        const discInc = mrpVal > incPrice && qtyAbs > 0
+          ? round2(qtyAbs * (mrpVal - incPrice))
+          : round2(lineDiscEx * (1 + gstPct / 100));
+        billLineDiscIncGst = round2(billLineDiscIncGst + discInc);
+        totalLineDiscountsIncGst = round2(totalLineDiscountsIncGst + discInc);
+        const topRate = Math.max(dRate1, dRate2);
+        if (topRate > billMaxDiscRate) billMaxDiscRate = topRate;
+      }
       billSigmaProfit = round2(billSigmaProfit + n(line.sigmaProfit));
       totalSigmaProfitInc = round2(totalSigmaProfitInc + n(line.sigmaProfit));
 
@@ -776,12 +796,23 @@ export function computeCustomerProfit({ financeRows = [], somRows = [], productC
           ? "opening_estimate"
           : "unavailable";
 
+    const billTotalDiscInc = round2(billLineDiscIncGst + bucket.billDiscountInc);
+    const billOrigAmount = round2(bucket.finNetAmount + billLineDiscIncGst);
+    const billEffectiveDiscPct = billTotalDiscInc > 0 && billOrigAmount > 0
+      ? round2((billTotalDiscInc / billOrigAmount) * 100)
+      : 0;
+    if (billTotalDiscInc > 0) discountedBillsCount += 1;
+
     billProfits.push({
       billNo: bucket.billNo,
       itemsCount: billItemsSold - billItemsReturned,
       revenueExGst: billRevExGst,
       lineDiscount: billLineDisc,
+      lineDiscountIncGst: billLineDiscIncGst,
       billDiscount: bucket.billDiscountInc,
+      totalDiscountIncGst: billTotalDiscInc,
+      effectiveDiscountPct: billEffectiveDiscPct,
+      maxDiscountRate: billMaxDiscRate,
       returnAmount: bucket.returnNetAmount,
       grossProfitExGst: billGrossProfit,
       profitMarginPct: billMarginPct,
@@ -819,8 +850,11 @@ export function computeCustomerProfit({ financeRows = [], somRows = [], productC
     totalItemsReturned: itemsReturned,
     totalItemsPurchased: itemsSold - itemsReturned,
     totalLineDiscounts,
+    totalLineDiscountsIncGst,
     totalBillDiscounts,
     totalDiscounts: round2(totalLineDiscounts + totalBillDiscounts),
+    totalDiscountsIncGst: round2(totalLineDiscountsIncGst + totalBillDiscounts),
+    discountedBillsCount,
     totalReturns: totalReturnsInc,
     averageBillValue: totalBills > 0 ? round2(totalSalesInc / totalBills) : 0,
     grossProfitExGst,
@@ -895,6 +929,10 @@ export async function getCustomerProfitAnalytics(
         CAST(ISNULL(InputQty, 0) AS decimal(19,2)) AS inputQty,
         CAST(ISNULL(DiscountAmount1, 0) AS decimal(19,2)) AS discount1,
         CAST(ISNULL(DiscountAmount2, 0) AS decimal(19,2)) AS discount2,
+        CAST(ISNULL(DiscountRate1, 0) AS decimal(19,2)) AS discountRate1,
+        CAST(ISNULL(DiscountRate2, 0) AS decimal(19,2)) AS discountRate2,
+        CAST(ISNULL(MRP, 0) AS decimal(19,2)) AS mrp,
+        CAST(ISNULL(InclusivePrice, 0) AS decimal(19,2)) AS inclusivePrice,
         CAST(ISNULL(BeforeGst, 0) AS decimal(19,2)) AS beforeGst,
         CAST(ISNULL(GSTPercentage, 0) AS decimal(19,2)) AS gstPercent,
         CAST(ISNULL(CostRate, 0) AS decimal(19,2)) AS costRate,
@@ -1460,6 +1498,10 @@ export async function getProfitPeriodReport(
         CAST(ISNULL(InputQty, 0) AS decimal(19,2)) AS inputQty,
         CAST(ISNULL(DiscountAmount1, 0) AS decimal(19,2)) AS discount1,
         CAST(ISNULL(DiscountAmount2, 0) AS decimal(19,2)) AS discount2,
+        CAST(ISNULL(DiscountRate1, 0) AS decimal(19,2)) AS discountRate1,
+        CAST(ISNULL(DiscountRate2, 0) AS decimal(19,2)) AS discountRate2,
+        CAST(ISNULL(MRP, 0) AS decimal(19,2)) AS mrp,
+        CAST(ISNULL(InclusivePrice, 0) AS decimal(19,2)) AS inclusivePrice,
         CAST(ISNULL(BeforeGst, 0) AS decimal(19,2)) AS beforeGst,
         CAST(ISNULL(GSTPercentage, 0) AS decimal(19,2)) AS gstPercent,
         CAST(ISNULL(CostRate, 0) AS decimal(19,2)) AS costRate,
