@@ -152,9 +152,14 @@ export function buildBillPdfBytes(bill, store = null) {
   const disc1 = isOffline ? Number(bill?.discounts?.discount1 || 0) : 0;
   const disc2 = isOffline ? Number(bill?.discounts?.discount2 || 0) : 0;
   const pointsDisc = isOffline ? Number(bill?.discounts?.pointsDiscount || 0) : 0;
+  const lineDiscTotal = isOffline ? Number(bill?.discounts?.lineLevelIncGst || 0) : 0;
+  const billDiscTotal = isOffline ? Number(bill?.discounts?.billLevelTotal ?? (disc1 + disc2 + pointsDisc)) : Number(bill?.discount || 0);
   const discountTotal = isOffline ? Number(bill?.discounts?.total || 0) : Number(bill?.discount || 0);
-  const discountPercent = subtotal > 0 && discountTotal > 0
-    ? Number(bill?.discountPercent || Math.round((discountTotal / subtotal) * 10000) / 100)
+  const originalAmount = isOffline && lineDiscTotal > 0
+    ? Number(bill?.discounts?.originalMrpSubtotal || (subtotal + lineDiscTotal))
+    : subtotal;
+  const discountPercent = originalAmount > 0 && discountTotal > 0
+    ? Number(bill?.discountPercent || Math.round((discountTotal / originalAmount) * 10000) / 100)
     : 0;
   const returnsAmt = isOffline ? Number(bill?.returns || 0) : 0;
   const otherCharges = isOffline ? Number(bill?.otherCharges || 0) : 0;
@@ -352,7 +357,13 @@ export function buildBillPdfBytes(bill, store = null) {
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       const isReturn = item.type === "return";
-      const attr = [item.size ? `Size ${item.size}` : "", item.colour || item.colorName || ""].filter(Boolean).join(" / ");
+      const attr = [
+        item.size ? `Size ${item.size}` : "",
+        item.colour || item.colorName || "",
+        !isReturn && item.discount && Math.abs(item.discount.amountIncGst || 0) > 0
+          ? `${Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0) > 0 ? `${fmtPct(Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0))} OFF ` : "Disc "}-${fmtRs(Math.abs(item.discount.amountIncGst))}`
+          : "",
+      ].filter(Boolean).join(" / ");
       const lines = wrapLines(`${item.name || "Item"}${isReturn ? " [RETURN]" : ""}`, 37, 2);
       const hsn = item.hsnCode || item.tax?.hsnCode || "";
       const rowH = Math.max(26, lines.length * 10.5 + (attr ? 9.5 : 4) + 6);
@@ -403,11 +414,12 @@ export function buildBillPdfBytes(bill, store = null) {
   text("DISCOUNT SUMMARY", MARGIN + 11, ly, { font: "F2", size: 7.2, color: [0.86, 0.22, 0.2] });
   ly -= 12.5;
   if (discountTotal > 0) {
-    text(`Original Amount: ${fmtRs(subtotal)}`, MARGIN + 11, ly, { font: "F1", size: 7.6, color: [0.28, 0.25, 0.22] });
+    text(`Original Amount: ${fmtRs(originalAmount)}`, MARGIN + 11, ly, { font: "F1", size: 7.6, color: [0.28, 0.25, 0.22] });
     ly -= 10.5;
     const discParts = [];
-    if (disc1 > 0) discParts.push(`Disc 1: ${fmtRs(disc1)}`);
-    if (disc2 > 0) discParts.push(`Disc 2: ${fmtRs(disc2)}`);
+    if (lineDiscTotal > 0) discParts.push(`Item Disc: ${fmtRs(lineDiscTotal)}`);
+    if (disc1 > 0) discParts.push(`Bill Disc 1: ${fmtRs(disc1)}`);
+    if (disc2 > 0) discParts.push(`Bill Disc 2: ${fmtRs(disc2)}`);
     if (pointsDisc > 0) discParts.push(`Points: ${fmtRs(pointsDisc)}`);
     if (discParts.length) {
       text(truncateText(discParts.join("  |  "), 48), MARGIN + 11, ly, { font: "F1", size: 7.1, color: [0.42, 0.39, 0.36] });
@@ -417,7 +429,7 @@ export function buildBillPdfBytes(bill, store = null) {
     text(`YOU SAVED ${fmtRs(discountTotal)} (${discountPercent.toFixed(2)}% OFF)`, MARGIN + 16, ly - 0.5, { font: "F2", size: 7.4, color: [0.09, 0.48, 0.22] });
     ly -= 14;
   } else {
-    text("Discount Applied: Rs. 0.00 (0.00%) - no bill-level discount.", MARGIN + 11, ly, { font: "F1", size: 7.5, color: [0.38, 0.35, 0.32] });
+    text("Discount Applied: Rs. 0.00 (0.00%) - no discount recorded.", MARGIN + 11, ly, { font: "F1", size: 7.5, color: [0.38, 0.35, 0.32] });
     ly -= 12;
   }
 
@@ -490,13 +502,16 @@ export function buildBillPdfBytes(bill, store = null) {
   };
   if (gst && gst.taxableValue > 0) sumRow("Taxable Value", fmtRs(gst.taxableValue), { color: [0.38, 0.35, 0.32], size: 7.9 });
   if (gst) sumRow("CGST + SGST", fmtRs(gst.gstAmount), { color: [0.28, 0.25, 0.22], size: 7.9 });
-  if (discountTotal > 0) sumRow("Original Amount", fmtRs(subtotal), { color: [0.4, 0.37, 0.34], size: 7.9 });
+  if (discountTotal > 0) sumRow("Original Amount", fmtRs(originalAmount), { color: [0.4, 0.37, 0.34], size: 7.9 });
   sumRow("Subtotal", fmtRs(subtotal));
-  sumRow(
-    `Discount${discountPercent > 0 ? ` (${discountPercent.toFixed(1)}%)` : ""}`,
-    discountTotal > 0 ? `- ${fmtRs(discountTotal)}` : fmtRs(0),
-    { color: discountTotal > 0 ? [0.09, 0.48, 0.22] : [0.48, 0.45, 0.42] },
-  );
+  if (lineDiscTotal > 0) sumRow("Item Discounts", `- ${fmtRs(lineDiscTotal)}`, { color: [0.09, 0.48, 0.22] });
+  if (!lineDiscTotal || billDiscTotal > 0) {
+    sumRow(
+      `${lineDiscTotal > 0 ? "Bill Discount" : "Discount"}${!lineDiscTotal && discountPercent > 0 ? ` (${discountPercent.toFixed(1)}%)` : ""}`,
+      billDiscTotal > 0 ? `- ${fmtRs(billDiscTotal)}` : fmtRs(0),
+      { color: billDiscTotal > 0 ? [0.09, 0.48, 0.22] : [0.48, 0.45, 0.42] },
+    );
+  }
   if (isOffline && otherCharges !== 0) sumRow("Other Charges", fmtRs(otherCharges));
   if (isOffline && returnsAmt !== 0) sumRow("Returns", fmtRs(returnsAmt), { color: [0.75, 0.15, 0.15] });
   if (!isOffline) sumRow("Shipping", shippingFee > 0 ? fmtRs(shippingFee) : "Free");

@@ -72,10 +72,15 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
       ? [{ key: bill.payment.method, label: PAYMENT_METHOD_LABELS[bill.payment.method] || titleCase(bill.payment.method), amount: bill.total }]
       : [];
 
-  const subtotal = isOffline ? Number(bill.subtotal || 0) : Number(bill.subtotal || 0);
+  const subtotal = Number(bill.subtotal || 0);
+  const lineDiscountTotal = isOffline ? Number(bill.discounts?.lineLevelIncGst || 0) : 0;
+  const billDiscountTotal = isOffline ? Number(bill.discounts?.billLevelTotal ?? (Number(bill.discounts?.discount1 || 0) + Number(bill.discounts?.discount2 || 0) + Number(bill.discounts?.pointsDiscount || 0))) : Number(bill.discount || 0);
   const discountTotal = isOffline ? Number(bill.discounts?.total || 0) : Number(bill.discount || 0);
-  const discountPercent = subtotal > 0 && discountTotal > 0
-    ? Number(bill.discountPercent || Math.round((discountTotal / subtotal) * 10000) / 100)
+  const originalAmount = isOffline && lineDiscountTotal > 0
+    ? Number(bill.discounts?.originalMrpSubtotal || (subtotal + lineDiscountTotal))
+    : subtotal;
+  const discountPercent = originalAmount > 0 && discountTotal > 0
+    ? Number(bill.discountPercent || Math.round((discountTotal / originalAmount) * 10000) / 100)
     : 0;
   const returnsAmount = isOffline ? Number(bill.returns || 0) : 0;
   const roundedOff = isOffline ? Number(bill.roundedOff || 0) : 0;
@@ -221,6 +226,14 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
                         <span className="font-mono">{item.sku || item.productId || "—"}</span>
                         {(item.hsnCode || item.tax?.hsnCode) && <span>· HSN {item.hsnCode || item.tax.hsnCode}</span>}
                         {item.tax?.gstPercent > 0 && <span className="text-ok">· GST {Number.isInteger(item.tax.gstPercent) ? `${item.tax.gstPercent}%` : `${item.tax.gstPercent.toFixed(1)}%`}</span>}
+                        {!isReturn && item.discount && (item.discount.rate1 > 0 || item.discount.rate2 > 0 || Math.abs(item.discount.amountIncGst || 0) > 0) && (
+                          <span className="rounded bg-ok/15 px-1.5 py-0.5 font-semibold text-ok ring-1 ring-ok/25">
+                            {Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0) > 0
+                              ? `${Number.isInteger(Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0)) ? Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0) : Math.max(item.discount.rate1 || 0, item.discount.rate2 || 0).toFixed(1)}% OFF`
+                              : "Disc."}
+                            {" "}−{moneyExact(Math.abs(item.discount.amountIncGst || 0))}
+                          </span>
+                        )}
                         {compact && (sizeVal !== "—" || colourVal !== "—") && (
                           <span>· {sizeVal !== "—" ? `Size ${sizeVal}` : ""}{sizeVal !== "—" && colourVal !== "—" ? " · " : ""}{colourVal !== "—" ? colourVal : ""}</span>
                         )}
@@ -234,7 +247,12 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
                     {!compact && <td className="px-2.5 py-2.5 whitespace-nowrap text-ink-2">{sizeVal}</td>}
                     {!compact && <td className="px-2.5 py-2.5 whitespace-nowrap text-ink-2">{colourVal}</td>}
                     <td className={cx("py-2 text-right text-ink tabular-nums align-top whitespace-nowrap", compact ? "px-1.5" : "px-2.5 py-2.5")}>{num(item.quantity)}</td>
-                    <td className={cx("py-2 text-right text-ink-2 tabular-nums align-top whitespace-nowrap", compact ? "px-1.5" : "px-2.5 py-2.5")}>{moneyExact(item.unitPrice)}</td>
+                    <td className={cx("py-2 text-right text-ink-2 tabular-nums align-top whitespace-nowrap", compact ? "px-1.5" : "px-2.5 py-2.5")}>
+                      {!isReturn && item.discount && Number(item.mrp || 0) > Number(item.unitPrice || 0) + 0.01 && (
+                        <span className="block text-[10px] text-ink-3 line-through">{moneyExact(item.mrp)}</span>
+                      )}
+                      {moneyExact(item.unitPrice)}
+                    </td>
                     <td className={cx("py-2 text-right font-semibold tabular-nums align-top whitespace-nowrap", compact ? "pl-1.5 pr-2.5" : "px-3 py-2.5", isReturn ? "text-[#ff8b8b]" : "text-ink")}>
                       {moneyExact(item.lineTotal)}
                     </td>
@@ -249,12 +267,26 @@ export function BillDetailContent({ bill, loading, error, onRetry, onClose, comp
       {/* Totals */}
       <div className="space-y-1.5 rounded-2xl bg-white/[0.03] p-3.5 ring-1 ring-white/[0.07]">
         {discountTotal > 0 && (
-          <SummaryLine label="Original amount (before discount)" value={moneyExact(subtotal)} />
+          <SummaryLine label="Original amount (before discount)" value={moneyExact(originalAmount)} />
         )}
         <SummaryLine label="Subtotal" value={moneyExact(subtotal)} />
-        {discountTotal > 0 && (
+        {lineDiscountTotal > 0 && (
           <SummaryLine
-            label={`${isOffline && bill.discounts?.pointsDiscount > 0 ? "Discounts (incl. points)" : "Discount"}${discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}`}
+            label={`Item discounts${bill.discounts?.maxLineDiscountRate > 0 ? ` (up to ${bill.discounts.maxLineDiscountRate}%)` : ""}`}
+            value={`− ${moneyExact(lineDiscountTotal)}`}
+            tone="ok"
+          />
+        )}
+        {billDiscountTotal > 0 && (
+          <SummaryLine
+            label={`${isOffline && bill.discounts?.pointsDiscount > 0 ? "Bill discounts (incl. points)" : "Bill discount"}${!lineDiscountTotal && discountPercent > 0 ? ` (${discountPercent.toFixed(2)}%)` : ""}`}
+            value={`− ${moneyExact(billDiscountTotal)}`}
+            tone="ok"
+          />
+        )}
+        {discountTotal > 0 && lineDiscountTotal > 0 && billDiscountTotal > 0 && (
+          <SummaryLine
+            label={`Total saved (${discountPercent.toFixed(2)}%)`}
             value={`− ${moneyExact(discountTotal)}`}
             tone="ok"
           />

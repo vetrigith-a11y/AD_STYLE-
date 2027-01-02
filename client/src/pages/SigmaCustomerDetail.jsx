@@ -106,7 +106,14 @@ export default function SigmaCustomerDetail() {
         <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:col-span-7">
           <StatCard icon={ShoppingBag} label="Historical Bills" value={num(summary.totalBills)} sub={`Avg bill ${money(summary.averageBillValue)}`} />
           <StatCard icon={IndianRupee} label="Total Purchased" value={money(summary.totalSpent)} sub="Net invoiced (INR)" tone="gold" delay={0.04} />
-          <StatCard icon={Tag} label="Total Discounts" value={money(summary.totalDiscounts)} sub={`${num(summary.discountedBillsCount)} discounted bill${summary.discountedBillsCount === 1 ? "" : "s"}`} tone="ok" delay={0.08} />
+          <StatCard
+            icon={Tag}
+            label="Total Discounts"
+            value={money(profit?.totalDiscountsIncGst != null ? profit.totalDiscountsIncGst : summary.totalDiscounts)}
+            sub={`${num(profit?.discountedBillsCount ?? summary.discountedBillsCount)} discounted bill${(profit?.discountedBillsCount ?? summary.discountedBillsCount) === 1 ? "" : "s"}${profit?.totalLineDiscountsIncGst > 0 ? " (item + bill)" : ""}`}
+            tone="ok"
+            delay={0.08}
+          />
           <StatCard icon={CalendarDays} label="Purchase Dates" value={num(summary.distinctPurchaseDatesCount)} sub="Distinct visit dates" tone="info" delay={0.12} />
         </div>
       </div>
@@ -187,9 +194,17 @@ export default function SigmaCustomerDetail() {
                           <Td className="font-mono font-semibold text-ink whitespace-nowrap">{b.billNo}</Td>
                           <Td className="whitespace-nowrap text-xs">{dateTime(b.date)}</Td>
                           <Td align="right" className="whitespace-nowrap text-xs tabular-nums">
-                            {Number(b.discounts?.total || 0) > 0
-                              ? <span className="text-ok">−{moneyExact(b.discounts.total)} ({Number(b.discountPercent || 0).toFixed(1)}%)</span>
-                              : <span className="text-ink-3">—</span>}
+                            {(() => {
+                              const bp = billProfitMap.get(b.billNo);
+                              const discVal = bp?.totalDiscountIncGst > 0 ? bp.totalDiscountIncGst : Number(b.discounts?.total || 0);
+                              const discPct = bp?.totalDiscountIncGst > 0 ? bp.effectiveDiscountPct : Number(b.discountPercent || 0);
+                              if (!(discVal > 0)) return <span className="text-ink-3">—</span>;
+                              return (
+                                <span className="font-medium text-ok">
+                                  −{moneyExact(discVal)} ({Number(discPct || 0).toFixed(0)}%)
+                                </span>
+                              );
+                            })()}
                           </Td>
                           <Td align="right" className="whitespace-nowrap font-semibold text-ink tabular-nums">{moneyExact(b.netInvoiced)}</Td>
                           {canViewProfit && (() => {
