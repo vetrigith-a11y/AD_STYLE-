@@ -344,6 +344,21 @@ test("listProductIntelligence supports search, filters, sorting, and graceful im
   assert.equal(filtered.total, 1);
   assert.equal(filtered.items[0].id, "A-1");
 
+  // Combines mixed-case duplicate categories ("Footwear" + "FOOTWEAR" -> "FOOTWEAR")
+  resetProductIntelligenceCache();
+  const mixedCatQuery = async () => [
+    { id: "F-1", shortName: "Shoe One", category: "Footwear", stock: 5, purchLines: 1, lastPurchPrice: 300, lastPurchCostRate: 315, lastPurchGstPct: 5, lastSaleQty: 1, lastSaleBeforeGst: 600, lastSaleGstPct: 5 },
+    { id: "F-2", shortName: "Shoe Two", category: "FOOTWEAR", stock: 3, purchLines: 1, lastPurchPrice: 400, lastPurchCostRate: 420, lastPurchGstPct: 5, lastSaleQty: 1, lastSaleBeforeGst: 800, lastSaleGstPct: 5 },
+    { id: "M-1", shortName: "Shirt One", category: "MENS WEAR", stock: 2, purchLines: 1, lastPurchPrice: 200, lastPurchCostRate: 210, lastPurchGstPct: 5, lastSaleQty: 1, lastSaleBeforeGst: 500, lastSaleGstPct: 5 },
+  ];
+  const combined = await listProductIntelligence(
+    { category: "FOOTWEAR", page: 1, limit: 10 },
+    { query: mixedCatQuery, loadImages: async () => new Map() },
+  );
+  assert.deepEqual(combined.categories, ["FOOTWEAR", "MENS WEAR"]);
+  assert.equal(combined.total, 2);
+  assert.ok(combined.items.every((i) => i.category === "FOOTWEAR"));
+
   const detail = await getProductIntelligenceDetail("A-1", {
     query: async (sqlText) => (sqlText.includes("WITH PurchAgg") ? await fakeQuery() : []),
     loadImages: async () => new Map(),

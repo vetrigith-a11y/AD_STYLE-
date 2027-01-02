@@ -199,7 +199,7 @@ export function buildProductIntelligenceItem(row, websiteInfo = null) {
     code: String(row.id),
     name,
     shortName: String(row.shortName || "").trim(),
-    category: String(row.category || "").trim() || "Uncategorized",
+    category: String(row.category || "").trim().replace(/\s+/g, " ").toUpperCase() || "UNCATEGORIZED",
     hsnCode: String(row.hsnCode || "").trim(),
     gstOutputPercent: gstOutPct,
     gstInputPercent: gstInPct,
